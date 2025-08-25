@@ -4,7 +4,12 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class ChatResponse(
-    val choices: List<ChatMessage> = emptyList()
+    val result: ChatResult
+)
+
+@Serializable
+data class ChatResult(
+    val alternatives: List<ChatMessage> = emptyList()
 )
 
 @Serializable
@@ -15,7 +20,7 @@ data class ChatMessage(
 @Serializable
 data class MessageInfo(
     val role: String,
-    val content: String,
+    val text: String,
     val isVisible: Boolean = true,
 ) {
     constructor(role: Roles, content: String) : this(role.role, content, role.isVisible)
