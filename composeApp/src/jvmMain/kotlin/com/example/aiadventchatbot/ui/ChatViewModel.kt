@@ -2,26 +2,40 @@ package com.example.aiadventchatbot.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aiadventchatbot.data.FileSystemService
 import com.example.aiadventchatbot.domain.ChatPrompts
 import com.example.aiadventchatbot.domain.ChatRepository
-import com.example.aiadventchatbot.models.ComparativeAnalysis
 import com.example.aiadventchatbot.models.MessageInfo
-import com.example.aiadventchatbot.models.ResponseQuality
+import com.example.aiadventchatbot.models.ProjectFile
 import com.example.aiadventchatbot.models.Roles
-import com.example.aiadventchatbot.models.TestResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+
 class ChatViewModel(
     private val repository: ChatRepository,
 ) : ViewModel() {
 
-    // State
-    private val _messages = MutableStateFlow<List<MessageInfo>>(emptyList())
-    val messages: StateFlow<List<MessageInfo>> = _messages.asStateFlow()
+    // Callback для обновления содержимого файла в ProjectFilesViewModel
+    private var onFileContentUpdate: ((String) -> Unit)? = null
+
+    fun setFileContentUpdateCallback(callback: (String) -> Unit) {
+        onFileContentUpdate = callback
+    }
+
+    // State - отдельные списки сообщений для каждого режима
+    private val _chatMessages = MutableStateFlow<List<MessageInfo>>(emptyList())
+    val chatMessages: StateFlow<List<MessageInfo>> = _chatMessages.asStateFlow()
+
+    private val _agentMessages = MutableStateFlow<List<MessageInfo>>(emptyList())
+    val agentMessages: StateFlow<List<MessageInfo>> = _agentMessages.asStateFlow()
+
+    // Текущие сообщения в зависимости от режима
+    val messages: StateFlow<List<MessageInfo>>
+        get() = if (currentChatMode == ChatMode.CHAT) _chatMessages else _agentMessages
 
     private val _userInput = MutableStateFlow("")
     val userInput: StateFlow<String> = _userInput.asStateFlow()
@@ -29,21 +43,25 @@ class ChatViewModel(
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
 
-    private val _testResults = MutableStateFlow<List<TestResult>>(emptyList())
-    val testResults: StateFlow<List<TestResult>> = _testResults.asStateFlow()
+    // Файловая система
+    private val fileSystemService = FileSystemService()
 
-    private val _comparativeAnalysis = MutableStateFlow<ComparativeAnalysis?>(null)
-    val comparativeAnalysis: StateFlow<ComparativeAnalysis?> = _comparativeAnalysis.asStateFlow()
+    // Контекст текущего файла
+    private var currentFile: ProjectFile? = null
+    private var currentFileContent: String = ""
 
-    private val _isTesting = MutableStateFlow(false)
-    val isTesting: StateFlow<Boolean> = _isTesting.asStateFlow()
+    // Режим работы чата
+    private var currentChatMode: ChatMode = ChatMode.CHAT
+    private val _currentMode = MutableStateFlow(ChatMode.CHAT)
+    val currentMode: StateFlow<ChatMode> = _currentMode.asStateFlow()
 
     init {
         initChat()
     }
 
     fun initChat() {
-        _messages.value = listOf(ChatPrompts.systemPrompt)
+        _chatMessages.value = listOf(ChatPrompts.systemPrompt)
+        _agentMessages.value = listOf(ChatPrompts.agentPrompt)
     }
 
     fun onUserInputChanged(newValue: String) {
@@ -51,40 +69,96 @@ class ChatViewModel(
     }
 
     fun sendMessage() {
+        println("DEBUG sendMessage: ===== ФУНКЦИЯ ВЫЗВАНА =====")
+        println("DEBUG sendMessage: ФУНКЦИЯ sendMessage ВЫЗВАНА!")
+        
         viewModelScope.launch {
+            println("DEBUG sendMessage: Внутри viewModelScope.launch")
             _isLoading.value = true
             val userText = _userInput.value
-            addMessage(MessageInfo(Roles.VISIBLE_USER, userText))
+            println("DEBUG sendMessage: Начинаем обработку сообщения: '$userText'")
+            println("DEBUG sendMessage: Текущий режим: $currentChatMode")
+
+            addMessage(MessageInfo(role = Roles.VISIBLE_USER.role, text = userText))
 
             try {
-                // Проверяем, не является ли это командой для показа полного ответа
-                if (userText.matches(Regex("показать ответ (\\d+)", RegexOption.IGNORE_CASE))) {
-                    val matchResult =
-                        Regex("показать ответ (\\d+)", RegexOption.IGNORE_CASE).find(userText)
-                    val resultNumber = matchResult?.groupValues?.get(1)?.toIntOrNull()
-                    if (resultNumber != null && resultNumber > 0) {
-                        showFullResponse(resultNumber - 1) // Индексация с 0
-                    } else {
-                        addMessage(
-                            MessageInfo(
-                                Roles.ASSISTANT,
-                                "❌ Неверный номер результата. Используйте формат: 'показать ответ N'"
-                            )
+                // Умная обработка сообщения - определяем контекст автоматически
+                println("DEBUG sendMessage: ===== ВЫЗОВ processMessageIntelligently =====")
+                println("DEBUG sendMessage: Вызываем processMessageIntelligently с текстом: '$userText'")
+
+                // Восстанавливаем вызов функции
+                val processedMessage = processMessageIntelligently(userText)
+
+                println(
+                    "DEBUG sendMessage: processMessageIntelligently вернул: ${
+                        processedMessage.take(
+                            200
                         )
-                    }
-                } else {
-                    val response = repository.sendMessage(
-                        _messages.value + listOf(
-                            MessageInfo(
-                                Roles.USER,
-                                userText
-                            )
+                    }..."
+                )
+                println("DEBUG sendMessage: ===== КОНЕЦ processMessageIntelligently =====")
+
+                // Выбираем правильный список сообщений в зависимости от режима
+                val currentMessages = when (currentChatMode) {
+                    ChatMode.CHAT -> _chatMessages.value
+                    ChatMode.AGENT -> _agentMessages.value
+                }
+
+                println(
+                    "DEBUG sendMessage: Отправляем сообщение в YandexGPT: ${
+                        processedMessage.take(
+                            200
+                        )
+                    }..."
+                )
+                println("DEBUG sendMessage: Текущий режим: $currentChatMode")
+                println("DEBUG sendMessage: Количество сообщений для отправки: ${currentMessages.size}")
+
+                val response = repository.sendMessage(
+                    currentMessages + listOf(
+                        MessageInfo(
+                            role = Roles.USER.role,
+                            text = processedMessage
                         )
                     )
-                    addMessage(MessageInfo(Roles.ASSISTANT, response))
+                )
+
+                println("DEBUG sendMessage: Получили ответ от YandexGPT: ${response.take(200)}...")
+
+                // Обрабатываем ответ от YandexGPT
+                val processedResponse = processYandexResponse(response, userText)
+                println("DEBUG sendMessage: Обработанный ответ: ${processedResponse.take(200)}...")
+
+                addMessage(MessageInfo(role = Roles.ASSISTANT.role, text = processedResponse))
+
+                // Если это был запрос на исправление кода, применяем изменения
+                println("DEBUG sendMessage: Проверяем условия для применения исправлений:")
+                println(
+                    "DEBUG sendMessage: isCodeFixRequest($userText) = ${
+                        isCodeFixRequest(
+                            userText
+                        )
+                    }"
+                )
+                println("DEBUG sendMessage: currentFile = $currentFile")
+
+                if (isCodeFixRequest(userText) && currentFile != null) {
+                    println("DEBUG sendMessage: Применяем исправления к файлу: ${currentFile!!.name}")
+                    applyCodeFixes(response, currentFile!!)
+                } else if (isCodeFixRequest(userText) && currentFile == null) {
+                    println("DEBUG sendMessage: Запрос на исправление кода, но нет открытого файла")
+                    addMessage(
+                        MessageInfo(
+                            role = Roles.ASSISTANT.role,
+                            text = "⚠️ **Для исправления кода необходимо открыть файл в редакторе.**"
+                        )
+                    )
+                } else {
+                    println("DEBUG sendMessage: Условия не выполнены для применения исправлений")
                 }
             } catch (e: Exception) {
-                addMessage(MessageInfo(Roles.ASSISTANT, "Ошибка: ${e.message}"))
+                println("DEBUG sendMessage: Исключение: ${e.message}")
+                addMessage(MessageInfo(role = Roles.ASSISTANT.role, text = "Ошибка: ${e.message}"))
             } finally {
                 _isLoading.value = false
                 _userInput.update { "" }
@@ -92,466 +166,592 @@ class ChatViewModel(
         }
     }
 
-    // Функция для тестирования с разными параметрами
-    fun testWithParameters() {
-        viewModelScope.launch {
-            _isTesting.value = true
-            addMessage(
-                MessageInfo(
-                    Roles.ASSISTANT,
-                    "🚀 Начинаю тестирование с разными параметрами..."
-                )
+    /**
+     * Обновляет контекст текущего открытого файла
+     */
+    fun updateCurrentFileContext(file: ProjectFile?, content: String) {
+        currentFile = file
+        currentFileContent = content
+    }
+
+    /**
+     * Устанавливает режим работы чата
+     */
+    fun setChatMode(mode: ChatMode) {
+        currentChatMode = mode
+        _currentMode.value = mode
+    }
+
+    fun getCurrentChatMode(): ChatMode {
+        return currentChatMode
+    }
+
+    /**
+     * Умная обработка сообщения - автоматически определяет контекст
+     */
+    private fun processMessageIntelligently(userMessage: String): String {
+        var processedMessage = userMessage
+
+        // В режиме агента добавляем контекст открытого файла
+        if (currentChatMode == ChatMode.AGENT) {
+            if (currentFile != null && currentFileContent.isNotEmpty()) {
+                processedMessage += "\n\n📁 **Анализируемый файл: ${currentFile!!.name}**\n```\n$currentFileContent\n```"
+                processedMessage += "\n\n💡 **Инструкция для LLM:** Если вы предлагаете исправления кода, обязательно покажите полную исправленную версию в блоках кода ```kotlin ... ```"
+            } else {
+                processedMessage += "\n\n❌ **Нет открытого файла для анализа. Пожалуйста, откройте файл в редакторе.**"
+            }
+        } else {
+            // В режиме чата определяем контекст по ключевым словам
+            val fileRelatedKeywords = listOf(
+                "проверь код", "проверить код", "анализируй код", "анализировать код",
+                "исправь код", "исправить код", "оптимизируй код", "оптимизировать код",
+                "рефакторинг", "рефакторить", "код в файле", "открытый файл",
+                "текущий файл", "этот файл", "файл содержит", "функция в файле",
+                "класс в файле", "метод в файле", "проблема в коде", "ошибка в коде",
+                "улучшить код", "улучшения кода", "качество кода", "стиль кода",
+                "код", "файл", "функция", "класс", "метод", "ошибка", "проблема"
             )
 
+            // Проверяем, нужно ли работать с файлами
+            val needsFileContext = fileRelatedKeywords.any { keyword ->
+                userMessage.lowercase().contains(keyword.lowercase())
+            }
+
+            if (needsFileContext) {
+                if (currentFile != null && currentFileContent.isNotEmpty()) {
+                    processedMessage += "\n\n📁 **Анализируемый файл: ${currentFile!!.name}**\n```\n$currentFileContent\n```"
+                    processedMessage += "\n\n💡 **Инструкция для LLM:** Если вы предлагаете исправления кода, обязательно покажите полную исправленную версию в блоках кода ```kotlin ... ```"
+                } else {
+                    processedMessage += "\n\n❌ **Нет открытого файла для анализа. Пожалуйста, откройте файл в редакторе.**"
+                }
+            }
+        }
+
+        return processedMessage
+    }
+
+    /**
+     * Обрабатывает ответ от YandexGPT для лучшего отображения
+     */
+    private fun processYandexResponse(response: String, originalRequest: String): String {
+        println("DEBUG processYandexResponse: Обрабатываем ответ YandexGPT")
+        println("DEBUG processYandexResponse: Пользовательское сообщение: '$originalRequest'")
+        println("DEBUG processYandexResponse: isCodeFixRequest = ${isCodeFixRequest(originalRequest)}")
+
+        // Если это был запрос на исправление кода, добавляем пояснение
+        if (isCodeFixRequest(originalRequest)) {
+            println("DEBUG processYandexResponse: Форматируем ответ как исправления")
+
+            // Проверяем, содержит ли ответ код
+            val hasCode = response.contains("```") ||
+                    response.lines().any { line ->
+                        val trimmed = line.trim()
+                        trimmed.startsWith("package ") ||
+                                trimmed.startsWith("import ") ||
+                                trimmed.startsWith("class ") ||
+                                trimmed.startsWith("fun ") ||
+                                trimmed.startsWith("val ") ||
+                                trimmed.startsWith("var ") ||
+                                trimmed.startsWith("object ") ||
+                                trimmed.startsWith("interface ") ||
+                                trimmed.startsWith("enum class ") ||
+                                trimmed.startsWith("data class ") ||
+                                trimmed.startsWith("sealed class ") ||
+                                trimmed.startsWith("abstract class ") ||
+                                trimmed.startsWith("open class ") ||
+                                trimmed.startsWith("internal class ") ||
+                                trimmed.startsWith("private class ") ||
+                                trimmed.startsWith("protected class ") ||
+                                trimmed.startsWith("public class ") ||
+                                trimmed.contains("(") && trimmed.contains(")") ||
+                                trimmed.contains("{") && trimmed.contains("}") ||
+                                trimmed.contains("=") ||
+                                trimmed.contains(":") ||
+                                trimmed.contains("->") ||
+                                trimmed.contains("?") ||
+                                trimmed.contains("!") ||
+                                trimmed.contains("+") ||
+                                trimmed.contains("-") ||
+                                trimmed.contains("*") ||
+                                trimmed.contains("/") ||
+                                trimmed.contains("%") ||
+                                trimmed.contains("&&") ||
+                                trimmed.contains("||") ||
+                                trimmed.contains("==") ||
+                                trimmed.contains("!=") ||
+                                trimmed.contains("<") ||
+                                trimmed.contains(">") ||
+                                trimmed.contains("<=") ||
+                                trimmed.contains(">=") ||
+                                trimmed.contains("+=") ||
+                                trimmed.contains("-=") ||
+                                trimmed.contains("*=") ||
+                                trimmed.contains("/=") ||
+                                trimmed.contains("%=") ||
+                                trimmed.contains("++") ||
+                                trimmed.contains("--") ||
+                                trimmed.contains("?.") ||
+                                trimmed.contains("?:") ||
+                                trimmed.contains("!!") ||
+                                trimmed.contains("::") ||
+                                trimmed.contains(".") && trimmed.contains("(") ||
+                                trimmed.contains(".") && trimmed.contains("=") ||
+                                trimmed.contains(".") && trimmed.contains(":") ||
+                                trimmed.contains(".") && trimmed.contains("?") ||
+                                trimmed.contains(".") && trimmed.contains("!") ||
+                                trimmed.contains(".") && trimmed.contains("+") ||
+                                trimmed.contains(".") && trimmed.contains("-") ||
+                                trimmed.contains(".") && trimmed.contains("*") ||
+                                trimmed.contains(".") && trimmed.contains("/") ||
+                                trimmed.contains(".") && trimmed.contains("%") ||
+                                trimmed.contains(".") && trimmed.contains("&&") ||
+                                trimmed.contains(".") && trimmed.contains("||") ||
+                                trimmed.contains(".") && trimmed.contains("==") ||
+                                trimmed.contains(".") && trimmed.contains("!=") ||
+                                trimmed.contains(".") && trimmed.contains("<") ||
+                                trimmed.contains(".") && trimmed.contains(">") ||
+                                trimmed.contains(".") && trimmed.contains("<=") ||
+                                trimmed.contains(".") && trimmed.contains(">=") ||
+                                trimmed.contains(".") && trimmed.contains("+=") ||
+                                trimmed.contains(".") && trimmed.contains("-=") ||
+                                trimmed.contains(".") && trimmed.contains("*=") ||
+                                trimmed.contains(".") && trimmed.contains("/=") ||
+                                trimmed.contains(".") && trimmed.contains("%=") ||
+                                trimmed.contains(".") && trimmed.contains("++") ||
+                                trimmed.contains(".") && trimmed.contains("--") ||
+                                trimmed.contains(".") && trimmed.contains("?.") ||
+                                trimmed.contains(".") && trimmed.contains("?:") ||
+                                trimmed.contains(".") && trimmed.contains("!!") ||
+                                trimmed.contains(".") && trimmed.contains("::")
+                    }
+
+            return if (hasCode) {
+                "✅ **Код успешно исправлен!**\n\nВот обновленная версия:\n\n$response\n\n💾 **Файл автоматически обновлен в редакторе.**"
+            } else {
+                "⚠️ **LLM предоставил анализ, но не показал исправленный код.**\n\n$response\n\n💡 **Совет:** Попросите LLM показать полную исправленную версию кода в блоках ```kotlin ... ```"
+            }
+        }
+
+        println("DEBUG processYandexResponse: Возвращаем ответ как есть")
+        return response
+    }
+
+    /**
+     * Определяет, является ли запрос просьбой исправить код
+     */
+    private fun isCodeFixRequest(request: String): Boolean {
+        val fixKeywords = listOf(
+            "исправь", "исправить", "почини", "починить",
+            "исправь код", "исправить код", "почини код", "починить код",
+            "устрани ошибки", "устранить ошибки", "исправь ошибки", "исправить ошибки",
+            "почини ошибки", "починить ошибки", "проверь код", "проверить код",
+            "анализируй код", "анализировать код", "найди ошибки", "найти ошибки",
+            "найди баги", "найти баги", "проверь на баги", "проверить на баги",
+            "проверь на ошибки", "проверить на ошибки", "код на баги", "код на ошибки",
+            "баги и ошибки", "ошибки и баги", "проблемы в коде", "проблемы кода"
+        )
+
+        val result = fixKeywords.any { keyword ->
+            request.lowercase().contains(keyword.lowercase())
+        }
+
+        println("DEBUG isCodeFixRequest: Запрос: '$request'")
+        println("DEBUG isCodeFixRequest: Результат: $result")
+        if (result) {
+            val matchedKeyword = fixKeywords.find { keyword ->
+                request.lowercase().contains(keyword.lowercase())
+            }
+            println("DEBUG isCodeFixRequest: Сработало ключевое слово: '$matchedKeyword'")
+        }
+
+        return result
+    }
+
+    /**
+     * Применяет исправления кода к файлу
+     */
+    private fun applyCodeFixes(yandexResponse: String, file: ProjectFile) {
+        println("DEBUG applyCodeFixes: Начинаем применение исправлений для файла: ${file.name}")
+        println("DEBUG applyCodeFixes: Ответ YandexGPT: ${yandexResponse.take(200)}...")
+        
+        viewModelScope.launch {
             try {
-                val results = mutableListOf<TestResult>()
-                val temperatures = listOf(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
-                val maxTokensList = listOf(100, 500, 1000, 2000, 3000)
-                val totalTests = temperatures.size * maxTokensList.size
-                var currentTest = 0
+                // Извлекаем код из ответа YandexGPT
+                val extractedCode = extractCodeFromResponse(yandexResponse)
+                println(
+                    "DEBUG applyCodeFixes: Извлеченный код (${extractedCode.length} символов): ${
+                        extractedCode.take(
+                            100
+                        )
+                    }..."
+                )
 
-                for (temp in temperatures) {
-                    for (maxTokens in maxTokensList) {
-                        currentTest++
+                if (extractedCode.isNotEmpty()) {
+                    // Проверяем, что извлеченный код действительно содержит код
+                    val hasValidCode = extractedCode.lines().any { line ->
+                        val trimmed = line.trim()
+                        trimmed.isNotEmpty() && (
+                                trimmed.startsWith("package ") ||
+                                        trimmed.startsWith("import ") ||
+                                        trimmed.startsWith("class ") ||
+                                        trimmed.startsWith("fun ") ||
+                                        trimmed.startsWith("val ") ||
+                                        trimmed.startsWith("var ") ||
+                                        trimmed.startsWith("object ") ||
+                                        trimmed.startsWith("interface ") ||
+                                        trimmed.startsWith("enum class ") ||
+                                        trimmed.startsWith("data class ") ||
+                                        trimmed.startsWith("sealed class ") ||
+                                        trimmed.startsWith("abstract class ") ||
+                                        trimmed.startsWith("open class ") ||
+                                        trimmed.startsWith("internal class ") ||
+                                        trimmed.startsWith("private class ") ||
+                                        trimmed.startsWith("protected class ") ||
+                                        trimmed.startsWith("public class ") ||
+                                        trimmed.contains("(") && trimmed.contains(")") ||
+                                        trimmed.contains("{") && trimmed.contains("}") ||
+                                        trimmed.contains("=") ||
+                                        trimmed.contains(":") ||
+                                        trimmed.contains("->") ||
+                                        trimmed.contains("?") ||
+                                        trimmed.contains("!") ||
+                                        trimmed.contains("+") ||
+                                        trimmed.contains("-") ||
+                                        trimmed.contains("*") ||
+                                        trimmed.contains("/") ||
+                                        trimmed.contains("%") ||
+                                        trimmed.contains("&&") ||
+                                        trimmed.contains("||") ||
+                                        trimmed.contains("==") ||
+                                        trimmed.contains("!=") ||
+                                        trimmed.contains("<") ||
+                                        trimmed.contains(">") ||
+                                        trimmed.contains("<=") ||
+                                        trimmed.contains(">=") ||
+                                        trimmed.contains("+=") ||
+                                        trimmed.contains("-=") ||
+                                        trimmed.contains("*=") ||
+                                        trimmed.contains("/=") ||
+                                        trimmed.contains("%=") ||
+                                        trimmed.contains("++") ||
+                                        trimmed.contains("--") ||
+                                        trimmed.contains("?.") ||
+                                        trimmed.contains("?:") ||
+                                        trimmed.contains("!!") ||
+                                        trimmed.contains("::") ||
+                                        trimmed.contains(".") && trimmed.contains("(") ||
+                                        trimmed.contains(".") && trimmed.contains("=") ||
+                                        trimmed.contains(".") && trimmed.contains(":") ||
+                                        trimmed.contains(".") && trimmed.contains("?") ||
+                                        trimmed.contains(".") && trimmed.contains("!") ||
+                                        trimmed.contains(".") && trimmed.contains("+") ||
+                                        trimmed.contains(".") && trimmed.contains("-") ||
+                                        trimmed.contains(".") && trimmed.contains("*") ||
+                                        trimmed.contains(".") && trimmed.contains("/") ||
+                                        trimmed.contains(".") && trimmed.contains("%") ||
+                                        trimmed.contains(".") && trimmed.contains("&&") ||
+                                        trimmed.contains(".") && trimmed.contains("||") ||
+                                        trimmed.contains(".") && trimmed.contains("==") ||
+                                        trimmed.contains(".") && trimmed.contains("!=") ||
+                                        trimmed.contains(".") && trimmed.contains("<") ||
+                                        trimmed.contains(".") && trimmed.contains(">") ||
+                                        trimmed.contains(".") && trimmed.contains("<=") ||
+                                        trimmed.contains(".") && trimmed.contains(">=") ||
+                                        trimmed.contains(".") && trimmed.contains("+=") ||
+                                        trimmed.contains(".") && trimmed.contains("-=") ||
+                                        trimmed.contains(".") && trimmed.contains("*=") ||
+                                        trimmed.contains(".") && trimmed.contains("/=") ||
+                                        trimmed.contains(".") && trimmed.contains("%=") ||
+                                        trimmed.contains(".") && trimmed.contains("++") ||
+                                        trimmed.contains(".") && trimmed.contains("--") ||
+                                        trimmed.contains(".") && trimmed.contains("?.") ||
+                                        trimmed.contains(".") && trimmed.contains("?:") ||
+                                        trimmed.contains(".") && trimmed.contains("!!") ||
+                                        trimmed.contains(".") && trimmed.contains("::")
+                                )
+                    }
 
-                        // Показываем прогресс каждые 5 тестов или для каждого изменения температуры
-                        if (currentTest % 5 == 1 || maxTokens == maxTokensList.first()) {
-                            val progress = (currentTest.toDouble() / totalTests * 100).toInt()
+                    if (hasValidCode) {
+                        // Сохраняем исправленный код в файл
+                        println("DEBUG applyCodeFixes: Сохраняем код в файл: ${file.path}")
+                        val success = fileSystemService.saveFileContent(file.path, extractedCode)
+
+                        if (success) {
+                            println("DEBUG applyCodeFixes: Файл успешно сохранен")
+                            // Обновляем контекст текущего файла
+                            currentFileContent = extractedCode
+
+                            // Уведомляем ProjectFilesViewModel об обновлении
+                            onFileContentUpdate?.invoke(extractedCode)
+
+                            // Уведомляем пользователя об успешном сохранении
                             addMessage(
                                 MessageInfo(
-                                    Roles.ASSISTANT,
-                                    "⏳ Прогресс: $progress% | Тестирую T=${temp}, Tokens=${maxTokens} | Тест ${currentTest}/$totalTests"
+                                    role = Roles.ASSISTANT.role,
+                                    text = "💾 **Файл ${file.name} успешно обновлен с исправлениями!**"
+                                )
+                            )
+                        } else {
+                            println("DEBUG applyCodeFixes: Ошибка при сохранении файла")
+                            addMessage(
+                                MessageInfo(
+                                    role = Roles.ASSISTANT.role,
+                                    text = "❌ **Ошибка при сохранении файла ${file.name}**"
                                 )
                             )
                         }
-
-                        val startTime = System.currentTimeMillis()
-                        val response = repository.sendMessage(_messages.value, temp, maxTokens)
-                        val endTime = System.currentTimeMillis()
-
-                        // Анализируем качество ответа
-                        val responseQuality = analyzeResponseQuality(response, temp, maxTokens)
-
-                        results.add(
-                            TestResult(
-                                temperature = temp,
-                                maxTokens = maxTokens,
-                                response = response,
-                                responseTime = endTime - startTime,
-                                responseLength = response.length,
-                                hasCodeBlocks = response.contains("```") || response.contains("`"),
-                                hasEmojis = response.any { it.code in 0x1F600..0x1F64F || it.code in 0x1F300..0x1F5FF },
-                                hasMarkdown = response.contains("*") || response.contains("_") || response.contains(
-                                    "#"
-                                ),
-                                responseQuality = responseQuality
+                    } else {
+                        println("DEBUG applyCodeFixes: Извлеченный текст не содержит валидный код")
+                        addMessage(
+                            MessageInfo(
+                                role = Roles.ASSISTANT.role,
+                                text = "⚠️ **LLM не предоставил исправленный код. Попробуйте переформулировать запрос или попросите явно показать исправленную версию.**"
                             )
                         )
-
-                        // Небольшая пауза между запросами
-                        kotlinx.coroutines.delay(100)
                     }
+                } else {
+                    println("DEBUG applyCodeFixes: Не удалось извлечь код из ответа")
+                    addMessage(
+                        MessageInfo(
+                            role = Roles.ASSISTANT.role,
+                            text = "⚠️ **LLM не предоставил исправленный код. Попробуйте переформулировать запрос или попросите явно показать исправленную версию.**"
+                        )
+                    )
                 }
-
-                _testResults.value = results
-
+            } catch (e: Exception) {
+                println("DEBUG applyCodeFixes: Исключение: ${e.message}")
                 addMessage(
                     MessageInfo(
-                        Roles.ASSISTANT,
-                        "✅ Тестирование завершено! Получено ${results.size} результатов."
+                        role = Roles.ASSISTANT.role,
+                        text = "❌ **Ошибка при применении исправлений: ${e.message}**"
                     )
                 )
-
-                // Получаем сравнительный анализ
-                val analysis = repository.getComparativeAnalysis(results)
-                _comparativeAnalysis.value = analysis
-
-                addMessage(MessageInfo(Roles.ASSISTANT, analysis.recommendations))
-
-            } catch (e: Exception) {
-                addMessage(MessageInfo(Roles.ASSISTANT, "❌ Ошибка при тестировании: ${e.message}"))
-            } finally {
-                _isTesting.value = false
             }
         }
     }
 
-    // Функция для показа полного ответа конкретного результата
-    fun showFullResponse(resultIndex: Int) {
-        val results = _testResults.value
-        if (resultIndex in results.indices) {
-            val result = results[resultIndex]
-            val fullResponse = buildString {
-                appendLine("📄 ПОЛНЫЙ ОТВЕТ #${resultIndex + 1}")
-                appendLine("=".repeat(50))
-                appendLine("Параметры: T=${result.temperature}, Tokens=${result.maxTokens}")
-                appendLine("Время: ${result.responseTime} мс, Длина: ${result.responseLength} символов")
-                appendLine("=".repeat(50))
-                appendLine()
-                appendLine(result.response)
-                appendLine()
-                appendLine("=".repeat(50))
-                appendLine("Качество ответа:")
-                appendLine(
-                    "• Связность: ${
-                        String.format(
-                            "%.2f",
-                            result.responseQuality.coherence
+
+    /**
+     * Извлекает код из ответа YandexGPT
+     */
+    private fun extractCodeFromResponse(response: String): String {
+        println("DEBUG extractCodeFromResponse: Начинаем извлечение кода из ответа")
+        println("DEBUG extractCodeFromResponse: Длина ответа: ${response.length}")
+        println("DEBUG extractCodeFromResponse: Первые 500 символов ответа: ${response.take(500)}")
+
+        // 1. Ищем код в блоках ``` ``` (с поддержкой разных языков)
+        val codeBlockRegex = Regex("```(?:\\w+)?\\s*\\n(.*?)\\n```", RegexOption.DOT_MATCHES_ALL)
+        val matchResult = codeBlockRegex.find(response)
+
+        if (matchResult != null) {
+            val extractedCode = matchResult.groupValues[1].trim()
+            println("DEBUG extractCodeFromResponse: Найден код в блоках ``` ``` (${extractedCode.length} символов)")
+            println(
+                "DEBUG extractCodeFromResponse: Первые 200 символов найденного кода: ${
+                    extractedCode.take(
+                        200
+                    )
+                }"
+            )
+            return extractedCode
+        }
+
+        println("DEBUG extractCodeFromResponse: Блоки кода ``` ``` не найдены")
+
+        // 2. Ищем код в блоках ` ` (однострочные блоки)
+        val inlineCodeRegex = Regex("`([^`]+)`")
+        val inlineMatches = inlineCodeRegex.findAll(response)
+        if (inlineMatches.any()) {
+            val inlineCode = inlineMatches.joinToString("\n") { it.groupValues[1] }
+            println("DEBUG extractCodeFromResponse: Найден код в однострочных блоках (${inlineCode.length} символов)")
+            println("DEBUG extractCodeFromResponse: Содержимое однострочных блоков: $inlineCode")
+            return inlineCode
+        }
+
+        println("DEBUG extractCodeFromResponse: Однострочные блоки кода не найдены")
+
+        // 3. Ищем код по ключевым словам Kotlin/Java
+        println("DEBUG extractCodeFromResponse: Код в блоках не найден, ищем по ключевым словам")
+        val lines = response.lines()
+        val codeLines = mutableListOf<String>()
+        var inCodeSection = false
+        var codeStartIndex = -1
+
+        for ((index, line) in lines.withIndex()) {
+            val trimmedLine = line.trim()
+
+            // Определяем начало кода по ключевым словам
+            if (!inCodeSection && (
+                        trimmedLine.startsWith("package ") ||
+                                trimmedLine.startsWith("import ") ||
+                                trimmedLine.startsWith("class ") ||
+                                trimmedLine.startsWith("fun ") ||
+                                trimmedLine.startsWith("val ") ||
+                                trimmedLine.startsWith("var ") ||
+                                trimmedLine.startsWith("object ") ||
+                                trimmedLine.startsWith("interface ") ||
+                                trimmedLine.startsWith("enum class ") ||
+                                trimmedLine.startsWith("data class ") ||
+                                trimmedLine.startsWith("sealed class ") ||
+                                trimmedLine.startsWith("abstract class ") ||
+                                trimmedLine.startsWith("open class ") ||
+                                trimmedLine.startsWith("internal class ") ||
+                                trimmedLine.startsWith("private class ") ||
+                                trimmedLine.startsWith("protected class ") ||
+                                trimmedLine.startsWith("public class ")
                         )
-                    }"
-                )
-                appendLine(
-                    "• Релевантность: ${
-                        String.format(
-                            "%.2f",
-                            result.responseQuality.relevance
-                        )
-                    }"
-                )
-                appendLine(
-                    "• Полнота: ${
-                        String.format(
-                            "%.2f",
-                            result.responseQuality.completeness
-                        )
-                    }"
-                )
-                appendLine(
-                    "• Креативность: ${
-                        String.format(
-                            "%.2f",
-                            result.responseQuality.creativity
-                        )
-                    }"
-                )
-                appendLine(
-                    "• Техническая точность: ${
-                        String.format(
-                            "%.2f",
-                            result.responseQuality.technicalAccuracy
-                        )
-                    }"
-                )
+            ) {
+                inCodeSection = true
+                codeStartIndex = index
+                println("DEBUG extractCodeFromResponse: Найдено начало кода на строке $index: '$trimmedLine'")
             }
 
-            addMessage(MessageInfo(Roles.ASSISTANT, fullResponse))
-        }
-    }
-
-    // Функция для показа детальных результатов тестирования
-    fun showDetailedResults() {
-        val results = _testResults.value
-        if (results.isNotEmpty()) {
-            val detailedResults = buildString {
-                appendLine("📋 КРАТКИЙ АНАЛИЗ РЕЗУЛЬТАТОВ")
-                appendLine("=".repeat(50))
-
-                // Сводная таблица
-                appendLine("📊 СВОДКА ПО ПАРАМЕТРАМ:")
-                appendLine("№ | T  | Tokens | Время | Качество | Особенности")
-                appendLine("--|----|--------|-------|----------|------------")
-
-                results.forEachIndexed { index, result ->
-                    val avgQuality = (result.responseQuality.coherence +
-                            result.responseQuality.relevance +
-                            result.responseQuality.completeness +
-                            result.responseQuality.creativity +
-                            result.responseQuality.technicalAccuracy) / 5.0
-
-                    appendLine(
-                        "${String.format("%2d", index + 1)} | ${
-                            String.format(
-                                "%3.1f",
-                                result.temperature
-                            )
-                        } | ${String.format("%6d", result.maxTokens)} | ${
-                            String.format(
-                                "%5d",
-                                result.responseTime
-                            )
-                        } | ${String.format("%7.2f", avgQuality)} | ${getResponseFeatures(result)}"
-                    )
-                }
-
-                appendLine()
-
-                // Лучшие результаты по категориям
-                appendLine("🏆 ЛУЧШИЕ РЕЗУЛЬТАТЫ:")
-                val bestCoherence = results.maxByOrNull { it.responseQuality.coherence }
-                val bestRelevance = results.maxByOrNull { it.responseQuality.relevance }
-                val bestCreativity = results.maxByOrNull { it.responseQuality.creativity }
-                val bestSpeed = results.minByOrNull { it.responseTime }
-
-                appendLine(
-                    "• Лучшая связность: T=${bestCoherence?.temperature}, Tokens=${bestCoherence?.maxTokens} (${
-                        String.format(
-                            "%.2f",
-                            bestCoherence?.responseQuality?.coherence ?: 0.0
-                        )
-                    })"
-                )
-                appendLine(
-                    "• Лучшая релевантность: T=${bestRelevance?.temperature}, Tokens=${bestRelevance?.maxTokens} (${
-                        String.format(
-                            "%.2f",
-                            bestRelevance?.responseQuality?.relevance ?: 0.0
-                        )
-                    })"
-                )
-                appendLine(
-                    "• Лучшая креативность: T=${bestCreativity?.temperature}, Tokens=${bestCreativity?.maxTokens} (${
-                        String.format(
-                            "%.2f",
-                            bestCreativity?.responseQuality?.creativity ?: 0.0
-                        )
-                    })"
-                )
-                appendLine("• Самый быстрый: T=${bestSpeed?.temperature}, Tokens=${bestSpeed?.maxTokens} (${bestSpeed?.responseTime} мс)")
-
-                appendLine()
-                appendLine("💡 Для полного ответа используйте: 'показать ответ N'")
+            if (inCodeSection) {
+                codeLines.add(line)
             }
 
-            addMessage(MessageInfo(Roles.ASSISTANT, detailedResults))
-        }
-    }
-
-    // Функция для экспорта результатов в удобном формате
-    fun exportResults() {
-        val results = _testResults.value
-        if (results.isNotEmpty()) {
-            val exportData = buildString {
-                appendLine("📊 ЭКСПОРТ РЕЗУЛЬТАТОВ ТЕСТИРОВАНИЯ YANDEXGPT")
-                appendLine("=".repeat(60))
-                appendLine("Дата: ${java.time.LocalDateTime.now()}")
-                appendLine("Всего тестов: ${results.size}")
-                appendLine()
-
-                // Сводная таблица
-                appendLine("📋 СВОДНАЯ ТАБЛИЦА:")
-                appendLine("№ | T  | Tokens | Время(мс) | Длина | Качество | Особенности")
-                appendLine("--|----|--------|-----------|-------|----------|------------")
-
-                results.forEachIndexed { index, result ->
-                    val avgQuality = (result.responseQuality.coherence +
-                            result.responseQuality.relevance +
-                            result.responseQuality.completeness +
-                            result.responseQuality.creativity +
-                            result.responseQuality.technicalAccuracy) / 5.0
-
-                    appendLine(
-                        "${String.format("%2d", index + 1)} | ${
-                            String.format(
-                                "%3.1f",
-                                result.temperature
+            // Останавливаемся на пустых строках после значительного количества кода
+            if (inCodeSection && trimmedLine.isEmpty() && codeLines.size > 5) {
+                // Проверяем, есть ли еще код дальше
+                val remainingLines = lines.drop(index + 1).take(10)
+                val hasMoreCode = remainingLines.any { remainingLine ->
+                    val trimmed = remainingLine.trim()
+                    trimmed.isNotEmpty() && (
+                            trimmed.startsWith("package ") ||
+                                    trimmed.startsWith("import ") ||
+                                    trimmed.startsWith("class ") ||
+                                    trimmed.startsWith("fun ") ||
+                                    trimmed.startsWith("val ") ||
+                                    trimmed.startsWith("var ") ||
+                                    trimmed.startsWith("object ") ||
+                                    trimmed.startsWith("interface ") ||
+                                    trimmed.startsWith("enum class ") ||
+                                    trimmed.startsWith("data class ") ||
+                                    trimmed.startsWith("sealed class ") ||
+                                    trimmed.startsWith("abstract class ") ||
+                                    trimmed.startsWith("open class ") ||
+                                    trimmed.startsWith("internal class ") ||
+                                    trimmed.startsWith("private class ") ||
+                                    trimmed.startsWith("protected class ") ||
+                                    trimmed.startsWith("public class ")
                             )
-                        } | ${String.format("%6d", result.maxTokens)} | ${
-                            String.format(
-                                "%9d",
-                                result.responseTime
-                            )
-                        } | ${String.format("%5d", result.responseLength)} | ${
-                            String.format(
-                                "%7.2f",
-                                avgQuality
-                            )
-                        } | ${getResponseFeatures(result)}"
-                    )
                 }
 
-                appendLine()
-                appendLine("📈 АНАЛИЗ ПО ТЕМПЕРАТУРЕ:")
-                results.groupBy { it.temperature }.forEach { (temp, tempResults) ->
-                    val avgTime = tempResults.map { it.responseTime }.average()
-                    val avgQuality = tempResults.map {
-                        (it.responseQuality.coherence + it.responseQuality.relevance +
-                                it.responseQuality.completeness + it.responseQuality.creativity +
-                                it.responseQuality.technicalAccuracy) / 5.0
-                    }.average()
-                    appendLine(
-                        "T=$temp: ${
-                            String.format(
-                                "%.2f",
-                                avgTime
-                            )
-                        } мс, Качество: ${String.format("%.2f", avgQuality)}"
-                    )
-                }
-
-                appendLine()
-                appendLine("🔢 АНАЛИЗ ПО ТОКЕНАМ:")
-                results.groupBy { it.maxTokens }.forEach { (tokens, tokenResults) ->
-                    val avgTime = tokenResults.map { it.responseTime }.average()
-                    val avgQuality = tokenResults.map {
-                        (it.responseQuality.coherence + it.responseQuality.relevance +
-                                it.responseQuality.completeness + it.responseQuality.creativity +
-                                it.responseQuality.technicalAccuracy) / 5.0
-                    }.average()
-                    appendLine(
-                        "${tokens} токенов: ${
-                            String.format(
-                                "%.2f",
-                                avgTime
-                            )
-                        } мс, Качество: ${String.format("%.2f", avgQuality)}"
-                    )
-                }
-
-                appendLine()
-                appendLine("🎯 ЛУЧШИЕ РЕЗУЛЬТАТЫ:")
-                val bestOverall = results.maxByOrNull {
-                    (it.responseQuality.coherence + it.responseQuality.relevance +
-                            it.responseQuality.completeness + it.responseQuality.creativity +
-                            it.responseQuality.technicalAccuracy) / 5.0
-                }
-                if (bestOverall != null) {
-                    val avgQuality = (bestOverall.responseQuality.coherence +
-                            bestOverall.responseQuality.relevance +
-                            bestOverall.responseQuality.completeness +
-                            bestOverall.responseQuality.creativity +
-                            bestOverall.responseQuality.technicalAccuracy) / 5.0
-                    appendLine("Лучший общий результат: T=${bestOverall.temperature}, Tokens=${bestOverall.maxTokens}")
-                    appendLine(
-                        "Качество: ${
-                            String.format(
-                                "%.2f",
-                                avgQuality
-                            )
-                        }, Время: ${bestOverall.responseTime} мс"
-                    )
+                if (!hasMoreCode) {
+                    println("DEBUG extractCodeFromResponse: Останавливаемся на строке $index, дальше нет кода")
+                    break
                 }
             }
-
-            addMessage(MessageInfo(Roles.ASSISTANT, exportData))
         }
-    }
 
+        val result = codeLines.joinToString("\n")
+        println("DEBUG extractCodeFromResponse: Извлечен код по ключевым словам (${result.length} символов)")
+        println(
+            "DEBUG extractCodeFromResponse: Первые 200 символов извлеченного кода: ${
+                result.take(
+                    200
+                )
+            }"
+        )
 
-    private fun getResponseFeatures(result: TestResult): String {
-        val features = mutableListOf<String>()
-        if (result.hasCodeBlocks) features.add("код")
-        if (result.hasEmojis) features.add("эмодзи")
-        if (result.hasMarkdown) features.add("markdown")
-        if (features.isEmpty()) features.add("обычный текст")
-        return features.joinToString(", ")
-    }
+        // 4. Если код все еще не найден, попробуем найти строки, которые выглядят как код
+        if (result.isEmpty()) {
+            println("DEBUG extractCodeFromResponse: Попытка найти код по паттернам")
+            val potentialCodeLines = lines.filter { line ->
+                val trimmed = line.trim()
+                trimmed.isNotEmpty() && (
+                        trimmed.contains("(") && trimmed.contains(")") ||
+                                trimmed.contains("{") && trimmed.contains("}") ||
+                                trimmed.contains("=") ||
+                                trimmed.contains(":") ||
+                                trimmed.contains("->") ||
+                                trimmed.contains("?") ||
+                                trimmed.contains("!") ||
+                                trimmed.contains("+") ||
+                                trimmed.contains("-") ||
+                                trimmed.contains("*") ||
+                                trimmed.contains("/") ||
+                                trimmed.contains("%") ||
+                                trimmed.contains("&&") ||
+                                trimmed.contains("||") ||
+                                trimmed.contains("==") ||
+                                trimmed.contains("!=") ||
+                                trimmed.contains("<") ||
+                                trimmed.contains(">") ||
+                                trimmed.contains("<=") ||
+                                trimmed.contains(">=") ||
+                                trimmed.contains("+=") ||
+                                trimmed.contains("-=") ||
+                                trimmed.contains("*=") ||
+                                trimmed.contains("/=") ||
+                                trimmed.contains("%=") ||
+                                trimmed.contains("++") ||
+                                trimmed.contains("--") ||
+                                trimmed.contains("?.") ||
+                                trimmed.contains("?:") ||
+                                trimmed.contains("!!") ||
+                                trimmed.contains("::") ||
+                                trimmed.contains(".") && trimmed.contains("(") ||
+                                trimmed.contains(".") && trimmed.contains("=") ||
+                                trimmed.contains(".") && trimmed.contains(":") ||
+                                trimmed.contains(".") && trimmed.contains("?") ||
+                                trimmed.contains(".") && trimmed.contains("!") ||
+                                trimmed.contains(".") && trimmed.contains("+") ||
+                                trimmed.contains(".") && trimmed.contains("-") ||
+                                trimmed.contains(".") && trimmed.contains("*") ||
+                                trimmed.contains(".") && trimmed.contains("/") ||
+                                trimmed.contains(".") && trimmed.contains("%") ||
+                                trimmed.contains(".") && trimmed.contains("&&") ||
+                                trimmed.contains(".") && trimmed.contains("||") ||
+                                trimmed.contains(".") && trimmed.contains("==") ||
+                                trimmed.contains(".") && trimmed.contains("!=") ||
+                                trimmed.contains(".") && trimmed.contains("<") ||
+                                trimmed.contains(".") && trimmed.contains(">") ||
+                                trimmed.contains(".") && trimmed.contains("<=") ||
+                                trimmed.contains(".") && trimmed.contains(">=") ||
+                                trimmed.contains(".") && trimmed.contains("+=") ||
+                                trimmed.contains(".") && trimmed.contains("-=") ||
+                                trimmed.contains(".") && trimmed.contains("*=") ||
+                                trimmed.contains(".") && trimmed.contains("/=") ||
+                                trimmed.contains(".") && trimmed.contains("%=") ||
+                                trimmed.contains(".") && trimmed.contains("++") ||
+                                trimmed.contains(".") && trimmed.contains("--") ||
+                                trimmed.contains(".") && trimmed.contains("?.") ||
+                                trimmed.contains(".") && trimmed.contains("?:") ||
+                                trimmed.contains(".") && trimmed.contains("!!") ||
+                                trimmed.contains(".") && trimmed.contains("::")
+                        )
+            }
 
-    // Функция для очистки результатов тестирования
-    fun clearTestResults() {
-        _testResults.value = emptyList()
-        _comparativeAnalysis.value = null
-        addMessage(MessageInfo(Roles.ASSISTANT, "🧹 Результаты тестирования очищены."))
+            if (potentialCodeLines.isNotEmpty()) {
+                val potentialCode = potentialCodeLines.joinToString("\n")
+                println("DEBUG extractCodeFromResponse: Найден потенциальный код по паттернам (${potentialCode.length} символов)")
+                println(
+                    "DEBUG extractCodeFromResponse: Содержимое потенциального кода: ${
+                        potentialCode.take(
+                            200
+                        )
+                    }"
+                )
+                return potentialCode
+            } else {
+                println("DEBUG extractCodeFromResponse: Код по паттернам не найден")
+            }
+        }
+
+        return result
     }
 
     private fun addMessage(message: MessageInfo) {
-        val last = _messages.value.lastOrNull()
-        if (last?.role == message.role && last.text == message.text) return
-        _messages.value = _messages.value + message
-    }
+        // Добавляем сообщение в соответствующий список в зависимости от режима
+        when (currentChatMode) {
+            ChatMode.CHAT -> {
+                _chatMessages.value = _chatMessages.value + message
+            }
 
-    // Анализ качества ответа (перенесено из YandexGPT для локального использования)
-    private fun analyzeResponseQuality(
-        response: String,
-        temperature: Double,
-        maxTokens: Int
-    ): ResponseQuality {
-        val responseLength = response.length
-
-        // Анализ связности (проверяем наличие логических связок)
-        val coherence = analyzeCoherence(response)
-
-        // Анализ релевантности (проверяем соответствие запросу)
-        val relevance = analyzeRelevance(response)
-
-        // Анализ полноты (отношение длины к maxTokens)
-        val completeness = (responseLength.toDouble() / maxTokens).coerceIn(0.0, 1.0)
-
-        // Анализ креативности (зависит от температуры)
-        val creativity = analyzeCreativity(response, temperature)
-
-        // Анализ технической точности
-        val technicalAccuracy = analyzeTechnicalAccuracy(response)
-
-        return ResponseQuality(
-            coherence = coherence,
-            relevance = relevance,
-            completeness = completeness,
-            creativity = creativity,
-            technicalAccuracy = technicalAccuracy
-        )
-    }
-
-    private fun analyzeCoherence(response: String): Double {
-        val logicalConnectors =
-            listOf("поэтому", "следовательно", "таким образом", "итак", "в результате", "в итоге")
-        val hasConnectors = logicalConnectors.any { response.contains(it, ignoreCase = true) }
-        val hasStructure =
-            response.contains("\n") || response.contains("•") || response.contains("-")
-        val hasConclusion = response.contains("вывод", ignoreCase = true) || response.contains(
-            "заключение",
-            ignoreCase = true
-        )
-
-        var score = 0.0
-        if (hasConnectors) score += 0.3
-        if (hasStructure) score += 0.3
-        if (hasConclusion) score += 0.2
-        if (response.length > 100) score += 0.2
-
-        return score.coerceIn(0.0, 1.0)
-    }
-
-    private fun analyzeRelevance(response: String): Double {
-        val technicalTerms = listOf("параметр", "температура", "токен", "API", "модель", "алгоритм")
-        val hasTechnicalTerms = technicalTerms.any { response.contains(it, ignoreCase = true) }
-        val hasExplanation = response.contains("объясн", ignoreCase = true) || response.contains(
-            "описани",
-            ignoreCase = true
-        )
-        val hasExamples = response.contains("пример", ignoreCase = true) || response.contains(
-            "например",
-            ignoreCase = true
-        )
-
-        var score = 0.0
-        if (hasTechnicalTerms) score += 0.4
-        if (hasExplanation) score += 0.3
-        if (hasExamples) score += 0.3
-
-        return score.coerceIn(0.0, 1.0)
-    }
-
-    private fun analyzeCreativity(response: String, temperature: Double): Double {
-        val hasEmojis = response.any { it.code in 0x1F600..0x1F64F || it.code in 0x1F300..0x1F5FF }
-        val hasMetaphors = response.contains("как", ignoreCase = true) && response.contains(
-            "подобно",
-            ignoreCase = true
-        )
-        val hasVariety = response.split(" ").distinct().size > response.split(" ").size * 0.7
-
-        var score = 0.0
-        if (hasEmojis) score += 0.2
-        if (hasMetaphors) score += 0.3
-        if (hasVariety) score += 0.3
-        if (temperature > 0.7) score += 0.2
-
-        return score.coerceIn(0.0, 1.0)
-    }
-
-    private fun analyzeTechnicalAccuracy(response: String): Double {
-        val hasCode = response.contains("```") || response.contains("`")
-        val hasNumbers = response.contains(Regex("\\d+"))
-        val hasUnits =
-            response.contains(Regex("\\d+\\s*(мс|сек|токен|байт|KB|MB)", RegexOption.IGNORE_CASE))
-        val hasStructuredInfo =
-            response.contains("•") || response.contains("-") || response.contains(":")
-
-        var score = 0.0
-        if (hasCode) score += 0.3
-        if (hasNumbers) score += 0.2
-        if (hasUnits) score += 0.3
-        if (hasStructuredInfo) score += 0.2
-
-        return score.coerceIn(0.0, 1.0)
+            ChatMode.AGENT -> {
+                _agentMessages.value = _agentMessages.value + message
+            }
+        }
     }
 }

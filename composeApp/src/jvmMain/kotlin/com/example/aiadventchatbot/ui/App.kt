@@ -20,12 +20,16 @@ fun App() {
                 )
             }
         val repository = remember { ChatRepositoryImpl(yandexGPT) }
-        val viewModel = remember { ChatViewModel(repository) }
+        val chatViewModel = remember { ChatViewModel(repository) }
+        val projectFilesViewModel = remember { ProjectFilesViewModel() }
 
         LaunchedEffect(Unit) {
-            viewModel.initChat()
+            chatViewModel.initChat()
         }
 
-        ChatScreen(viewModel)
+        MainScreen(
+            chatViewModel = chatViewModel,
+            projectFilesViewModel = projectFilesViewModel
+        )
     }
 }

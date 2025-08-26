@@ -7,7 +7,7 @@ import com.example.aiadventchatbot.ui.App
 fun main() = application {
     Window(
         onCloseRequest = ::exitApplication,
-        title = "YandexGPT",
+        title = "AI Advent Chat Bot - Файловый менеджер с ИИ",
     ) {
         App()
     }
