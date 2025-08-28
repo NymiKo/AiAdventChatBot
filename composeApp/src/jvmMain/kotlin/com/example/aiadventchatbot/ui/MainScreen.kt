@@ -425,14 +425,28 @@ fun MessageBubble(message: MessageInfo) {
                     .widthIn(max = 300.dp)
                     .align(alignment)
             ) {
-                val annotatedText =
-                    MarkdownText(markdown = message.text, defaultColor = defaultTextColor)
-                Text(
-                    text = annotatedText,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    softWrap = true,
-                    lineHeight = 18.sp
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    val annotatedText =
+                        MarkdownText(markdown = message.text, defaultColor = defaultTextColor)
+                    Text(
+                        text = annotatedText,
+                        softWrap = true,
+                        lineHeight = 18.sp
+                    )
+
+                    // Показываем информацию о токенах только для сообщений ассистента
+                    if (!isUser && message.tokenUsage != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "📊 Токены: ${message.tokenUsage.inputTextTokens} + ${message.tokenUsage.completionTokens} = ${message.tokenUsage.totalTokens}",
+                            fontSize = 11.sp,
+                            color = defaultTextColor.copy(alpha = 0.7f),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             }
         }
     }

@@ -3,6 +3,7 @@ package com.example.aiadventchatbot.data.network
 import com.example.aiadventchatbot.models.ChatRequest
 import com.example.aiadventchatbot.models.ChatResponse
 import com.example.aiadventchatbot.models.MessageInfo
+import com.example.aiadventchatbot.models.TokenUsage
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.header
@@ -22,8 +23,8 @@ class YandexGPT(
 
     suspend fun sendMessage(
         messages: List<MessageInfo>,
-        modelUri: String = "gpt://$folderId/yandexgpt-lite/latest",
-    ): String {
+        modelUri: String = "gpt://$folderId/yandexgpt/latest",
+    ): Pair<String, TokenUsage?> {
         return try {
             val request = ChatRequest(
                 modelUri = modelUri,
@@ -38,13 +39,15 @@ class YandexGPT(
 
             if (response.status == HttpStatusCode.Companion.UnprocessableEntity) {
                 val errorBody = response.bodyAsText()
-                return "API Validation Error: $errorBody"
+                return Pair("API Validation Error: $errorBody", null)
             }
             print("RESPONSE ${response.bodyAsText()}")
             val responseBody = response.body<ChatResponse>()
-            responseBody.result.alternatives.first().message.text
+            val text = responseBody.result.alternatives.first().message.text
+            val tokenUsage = responseBody.result.usage
+            Pair(text, tokenUsage)
         } catch (e: Exception) {
-            "Request failed: ${e.message ?: "Unknown error"}"
+            Pair("Request failed: ${e.message ?: "Unknown error"}", null)
         }
     }
 }
