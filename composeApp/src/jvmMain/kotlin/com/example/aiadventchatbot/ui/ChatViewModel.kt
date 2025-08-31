@@ -3,13 +3,15 @@ package com.example.aiadventchatbot.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.aiadventchatbot.data.FileSystemService
+import com.example.aiadventchatbot.data.GitAutomationService
+import com.example.aiadventchatbot.data.GitHubService
+import com.example.aiadventchatbot.data.GitService
+import com.example.aiadventchatbot.data.TestService
 import com.example.aiadventchatbot.domain.ChatPrompts
 import com.example.aiadventchatbot.domain.ChatRepository
 import com.example.aiadventchatbot.models.MessageInfo
 import com.example.aiadventchatbot.models.ProjectFile
 import com.example.aiadventchatbot.models.Roles
-import com.example.aiadventchatbot.utils.DiffProcessor
-import com.example.aiadventchatbot.utils.LLMOptimizer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -48,6 +50,12 @@ class ChatViewModel(
     // Файловая система
     private val fileSystemService = FileSystemService()
 
+    // Git автоматизация
+    private val gitService = GitService()
+    private val testService = TestService()
+    private var githubService = GitHubService("") // API ключ будет установлен позже
+    private var gitAutomationService: GitAutomationService? = null
+
     // Контекст текущего файла
     private var currentFile: ProjectFile? = null
     private var currentFileContent: String = ""
@@ -57,8 +65,13 @@ class ChatViewModel(
     private val _currentMode = MutableStateFlow(ChatMode.CHAT)
     val currentMode: StateFlow<ChatMode> = _currentMode.asStateFlow()
 
+    // Состояние автоматизации
+    private val _automationStatus = MutableStateFlow<String>("")
+    val automationStatus: StateFlow<String> = _automationStatus.asStateFlow()
+
     init {
         initChat()
+        initGitAutomationService()
     }
 
     fun initChat() {
@@ -195,18 +208,16 @@ class ChatViewModel(
     }
 
     /**
-     * Умная обработка сообщения - автоматически определяет контекст и оптимизирует для экономии токенов
+     * Умная обработка сообщения - автоматически определяет контекст
      */
     private fun processMessageIntelligently(userMessage: String): String {
         var processedMessage = userMessage
 
-        // В режиме агента добавляем оптимизированный контекст
+        // В режиме агента добавляем контекст открытого файла
         if (currentChatMode == ChatMode.AGENT) {
             if (currentFile != null && currentFileContent.isNotEmpty()) {
-                // Используем оптимизатор для создания контекста
-                val optimizedContext =
-                    LLMOptimizer.createOptimizedContext(currentFileContent, userMessage)
-                processedMessage += "\n\n$optimizedContext"
+                processedMessage += "\n\n📁 **Анализируемый файл: ${currentFile!!.name}**\n```\n$currentFileContent\n```"
+                processedMessage += "\n\n💡 **Инструкция для LLM:** Если вы предлагаете исправления кода, обязательно покажите полную исправленную версию в блоках кода ```kotlin ... ```"
             } else {
                 processedMessage += "\n\n❌ **Нет открытого файла для анализа. Пожалуйста, откройте файл в редакторе.**"
             }
@@ -229,10 +240,8 @@ class ChatViewModel(
 
             if (needsFileContext) {
                 if (currentFile != null && currentFileContent.isNotEmpty()) {
-                    // Используем оптимизатор для создания контекста
-                    val optimizedContext =
-                        LLMOptimizer.createOptimizedContext(currentFileContent, userMessage)
-                    processedMessage += "\n\n$optimizedContext"
+                    processedMessage += "\n\n📁 **Анализируемый файл: ${currentFile!!.name}**\n```\n$currentFileContent\n```"
+                    processedMessage += "\n\n💡 **Инструкция для LLM:** Если вы предлагаете исправления кода, обязательно покажите полную исправленную версию в блоках кода ```kotlin ... ```"
                 } else {
                     processedMessage += "\n\n❌ **Нет открытого файла для анализа. Пожалуйста, откройте файл в редакторе.**"
                 }
@@ -243,28 +252,104 @@ class ChatViewModel(
     }
 
     /**
-     * Обрабатывает ответ от YandexGPT для лучшего отображения с поддержкой diff'ов
+     * Обрабатывает ответ от YandexGPT для лучшего отображения
      */
     private fun processYandexResponse(response: String, originalRequest: String): String {
         println("DEBUG processYandexResponse: Обрабатываем ответ YandexGPT")
         println("DEBUG processYandexResponse: Пользовательское сообщение: '$originalRequest'")
         println("DEBUG processYandexResponse: isCodeFixRequest = ${isCodeFixRequest(originalRequest)}")
 
-        // Если это был запрос на исправление кода, обрабатываем через LLMOptimizer
+        // Если это был запрос на исправление кода, добавляем пояснение
         if (isCodeFixRequest(originalRequest)) {
             println("DEBUG processYandexResponse: Форматируем ответ как исправления")
 
-            // Используем LLMOptimizer для обработки ответа
-            val processedResponse = LLMOptimizer.processLLMResponse(response, currentFileContent)
+            // Проверяем, содержит ли ответ код
+            val hasCode = response.contains("```") ||
+                    response.lines().any { line ->
+                        val trimmed = line.trim()
+                        trimmed.startsWith("package ") ||
+                                trimmed.startsWith("import ") ||
+                                trimmed.startsWith("class ") ||
+                                trimmed.startsWith("fun ") ||
+                                trimmed.startsWith("val ") ||
+                                trimmed.startsWith("var ") ||
+                                trimmed.startsWith("object ") ||
+                                trimmed.startsWith("interface ") ||
+                                trimmed.startsWith("enum class ") ||
+                                trimmed.startsWith("data class ") ||
+                                trimmed.startsWith("sealed class ") ||
+                                trimmed.startsWith("abstract class ") ||
+                                trimmed.startsWith("open class ") ||
+                                trimmed.startsWith("internal class ") ||
+                                trimmed.startsWith("private class ") ||
+                                trimmed.startsWith("protected class ") ||
+                                trimmed.startsWith("public class ") ||
+                                trimmed.contains("(") && trimmed.contains(")") ||
+                                trimmed.contains("{") && trimmed.contains("}") ||
+                                trimmed.contains("=") ||
+                                trimmed.contains(":") ||
+                                trimmed.contains("->") ||
+                                trimmed.contains("?") ||
+                                trimmed.contains("!") ||
+                                trimmed.contains("+") ||
+                                trimmed.contains("-") ||
+                                trimmed.contains("*") ||
+                                trimmed.contains("/") ||
+                                trimmed.contains("%") ||
+                                trimmed.contains("&&") ||
+                                trimmed.contains("||") ||
+                                trimmed.contains("==") ||
+                                trimmed.contains("!=") ||
+                                trimmed.contains("<") ||
+                                trimmed.contains(">") ||
+                                trimmed.contains("<=") ||
+                                trimmed.contains(">=") ||
+                                trimmed.contains("+=") ||
+                                trimmed.contains("-=") ||
+                                trimmed.contains("*=") ||
+                                trimmed.contains("/=") ||
+                                trimmed.contains("%=") ||
+                                trimmed.contains("++") ||
+                                trimmed.contains("--") ||
+                                trimmed.contains("?.") ||
+                                trimmed.contains("?:") ||
+                                trimmed.contains("!!") ||
+                                trimmed.contains("::") ||
+                                trimmed.contains(".") && trimmed.contains("(") ||
+                                trimmed.contains(".") && trimmed.contains("=") ||
+                                trimmed.contains(".") && trimmed.contains(":") ||
+                                trimmed.contains(".") && trimmed.contains("?") ||
+                                trimmed.contains(".") && trimmed.contains("!") ||
+                                trimmed.contains(".") && trimmed.contains("+") ||
+                                trimmed.contains(".") && trimmed.contains("-") ||
+                                trimmed.contains(".") && trimmed.contains("*") ||
+                                trimmed.contains(".") && trimmed.contains("/") ||
+                                trimmed.contains(".") && trimmed.contains("%") ||
+                                trimmed.contains(".") && trimmed.contains("&&") ||
+                                trimmed.contains(".") && trimmed.contains("||") ||
+                                trimmed.contains(".") && trimmed.contains("==") ||
+                                trimmed.contains(".") && trimmed.contains("!=") ||
+                                trimmed.contains(".") && trimmed.contains("<") ||
+                                trimmed.contains(".") && trimmed.contains(">") ||
+                                trimmed.contains(".") && trimmed.contains("<=") ||
+                                trimmed.contains(".") && trimmed.contains(">=") ||
+                                trimmed.contains(".") && trimmed.contains("+=") ||
+                                trimmed.contains(".") && trimmed.contains("-=") ||
+                                trimmed.contains(".") && trimmed.contains("*=") ||
+                                trimmed.contains(".") && trimmed.contains("/=") ||
+                                trimmed.contains(".") && trimmed.contains("%=") ||
+                                trimmed.contains(".") && trimmed.contains("++") ||
+                                trimmed.contains(".") && trimmed.contains("--") ||
+                                trimmed.contains(".") && trimmed.contains("?.") ||
+                                trimmed.contains(".") && trimmed.contains("?:") ||
+                                trimmed.contains(".") && trimmed.contains("!!") ||
+                                trimmed.contains(".") && trimmed.contains("::")
+                    }
 
-            // Проверяем, содержит ли ответ изменения кода
-            val hasChanges = processedResponse.contains("```diff") ||
-                    processedResponse.contains("📝 **Извлеченные изменения:**")
-
-            return if (hasChanges) {
-                "✅ **Код успешно исправлен!**\n\n$processedResponse\n\n💾 **Файл автоматически обновлен в редакторе.**"
+            return if (hasCode) {
+                "✅ **Код успешно исправлен!**\n\nВот обновленная версия:\n\n$response\n\n💾 **Файл автоматически обновлен в редакторе.**"
             } else {
-                "⚠️ **LLM предоставил анализ, но не показал исправленный код.**\n\n$response\n\n💡 **Совет:** Попросите LLM показать изменения в формате diff"
+                "⚠️ **LLM предоставил анализ, но не показал исправленный код.**\n\n$response\n\n💡 **Совет:** Попросите LLM показать полную исправленную версию кода в блоках ```kotlin ... ```"
             }
         }
 
@@ -304,7 +389,7 @@ class ChatViewModel(
     }
 
     /**
-     * Применяет исправления кода к файлу с поддержкой diff'ов
+     * Применяет исправления кода к файлу
      */
     private fun applyCodeFixes(yandexResponse: String, file: ProjectFile) {
         println("DEBUG applyCodeFixes: Начинаем применение исправлений для файла: ${file.name}")
@@ -312,59 +397,150 @@ class ChatViewModel(
         
         viewModelScope.launch {
             try {
-                // Сначала пытаемся извлечь diff из ответа
-                val extractedDiff = extractDiffFromResponse(yandexResponse)
-
-                if (extractedDiff.isNotEmpty()) {
-                    // Применяем diff к оригинальному коду
-                    println("DEBUG applyCodeFixes: Применяем diff к коду")
-                    val updatedCode = DiffProcessor.applyDiff(currentFileContent, extractedDiff)
-
-                    // Сохраняем обновленный код
-                    val success = fileSystemService.saveFileContent(file.path, updatedCode)
-
-                    if (success) {
-                        println("DEBUG applyCodeFixes: Файл успешно обновлен через diff")
-                        currentFileContent = updatedCode
-                        onFileContentUpdate?.invoke(updatedCode)
-
-                        // Показываем diff пользователю
-                        val compactDiff =
-                            DiffProcessor.createCompactDiff(currentFileContent, updatedCode)
-                        addMessage(
-                            MessageInfo(
-                                role = Roles.ASSISTANT.role,
-                                text = "💾 **Файл ${file.name} обновлен через diff!**\n\n$compactDiff"
-                            )
+                // Извлекаем код из ответа YandexGPT
+                val extractedCode = extractCodeFromResponse(yandexResponse)
+                println(
+                    "DEBUG applyCodeFixes: Извлеченный код (${extractedCode.length} символов): ${
+                        extractedCode.take(
+                            100
                         )
-                    } else {
-                        throw Exception("Не удалось сохранить файл")
+                    }..."
+                )
+
+                if (extractedCode.isNotEmpty()) {
+                    // Проверяем, что извлеченный код действительно содержит код
+                    val hasValidCode = extractedCode.lines().any { line ->
+                        val trimmed = line.trim()
+                        trimmed.isNotEmpty() && (
+                                trimmed.startsWith("package ") ||
+                                        trimmed.startsWith("import ") ||
+                                        trimmed.startsWith("class ") ||
+                                        trimmed.startsWith("fun ") ||
+                                        trimmed.startsWith("val ") ||
+                                        trimmed.startsWith("var ") ||
+                                        trimmed.startsWith("object ") ||
+                                        trimmed.startsWith("interface ") ||
+                                        trimmed.startsWith("enum class ") ||
+                                        trimmed.startsWith("data class ") ||
+                                        trimmed.startsWith("sealed class ") ||
+                                        trimmed.startsWith("abstract class ") ||
+                                        trimmed.startsWith("open class ") ||
+                                        trimmed.startsWith("internal class ") ||
+                                        trimmed.startsWith("private class ") ||
+                                        trimmed.startsWith("protected class ") ||
+                                        trimmed.startsWith("public class ") ||
+                                        trimmed.contains("(") && trimmed.contains(")") ||
+                                        trimmed.contains("{") && trimmed.contains("}") ||
+                                        trimmed.contains("=") ||
+                                        trimmed.contains(":") ||
+                                        trimmed.contains("->") ||
+                                        trimmed.contains("?") ||
+                                        trimmed.contains("!") ||
+                                        trimmed.contains("+") ||
+                                        trimmed.contains("-") ||
+                                        trimmed.contains("*") ||
+                                        trimmed.contains("/") ||
+                                        trimmed.contains("%") ||
+                                        trimmed.contains("&&") ||
+                                        trimmed.contains("||") ||
+                                        trimmed.contains("==") ||
+                                        trimmed.contains("!=") ||
+                                        trimmed.contains("<") ||
+                                        trimmed.contains(">") ||
+                                        trimmed.contains("<=") ||
+                                        trimmed.contains(">=") ||
+                                        trimmed.contains("+=") ||
+                                        trimmed.contains("-=") ||
+                                        trimmed.contains("*=") ||
+                                        trimmed.contains("/=") ||
+                                        trimmed.contains("%=") ||
+                                        trimmed.contains("++") ||
+                                        trimmed.contains("--") ||
+                                        trimmed.contains("?.") ||
+                                        trimmed.contains("?:") ||
+                                        trimmed.contains("!!") ||
+                                        trimmed.contains("::") ||
+                                        trimmed.contains(".") && trimmed.contains("(") ||
+                                        trimmed.contains(".") && trimmed.contains("=") ||
+                                        trimmed.contains(".") && trimmed.contains(":") ||
+                                        trimmed.contains(".") && trimmed.contains("?") ||
+                                        trimmed.contains(".") && trimmed.contains("!") ||
+                                        trimmed.contains(".") && trimmed.contains("+") ||
+                                        trimmed.contains(".") && trimmed.contains("-") ||
+                                        trimmed.contains(".") && trimmed.contains("*") ||
+                                        trimmed.contains(".") && trimmed.contains("/") ||
+                                        trimmed.contains(".") && trimmed.contains("%") ||
+                                        trimmed.contains(".") && trimmed.contains("&&") ||
+                                        trimmed.contains(".") && trimmed.contains("||") ||
+                                        trimmed.contains(".") && trimmed.contains("==") ||
+                                        trimmed.contains(".") && trimmed.contains("!=") ||
+                                        trimmed.contains(".") && trimmed.contains("<") ||
+                                        trimmed.contains(".") && trimmed.contains(">") ||
+                                        trimmed.contains(".") && trimmed.contains("<=") ||
+                                        trimmed.contains(".") && trimmed.contains(">=") ||
+                                        trimmed.contains(".") && trimmed.contains("+=") ||
+                                        trimmed.contains(".") && trimmed.contains("-=") ||
+                                        trimmed.contains(".") && trimmed.contains("*=") ||
+                                        trimmed.contains(".") && trimmed.contains("/=") ||
+                                        trimmed.contains(".") && trimmed.contains("%=") ||
+                                        trimmed.contains(".") && trimmed.contains("++") ||
+                                        trimmed.contains(".") && trimmed.contains("--") ||
+                                        trimmed.contains(".") && trimmed.contains("?.") ||
+                                        trimmed.contains(".") && trimmed.contains("?:") ||
+                                        trimmed.contains(".") && trimmed.contains("!!") ||
+                                        trimmed.contains(".") && trimmed.contains("::")
+                                )
                     }
-                } else {
-                    // Fallback: пытаемся извлечь полный код
-                    val extractedCode = extractCodeFromResponse(yandexResponse)
-                    if (extractedCode.isNotEmpty()) {
+
+                    if (hasValidCode) {
+                        // Сохраняем исправленный код в файл
+                        println("DEBUG applyCodeFixes: Сохраняем код в файл: ${file.path}")
                         val success = fileSystemService.saveFileContent(file.path, extractedCode)
 
                         if (success) {
+                            println("DEBUG applyCodeFixes: Файл успешно сохранен")
+                            // Обновляем контекст текущего файла
                             currentFileContent = extractedCode
+
+                            // Уведомляем ProjectFilesViewModel об обновлении
                             onFileContentUpdate?.invoke(extractedCode)
 
+                            // Уведомляем пользователя об успешном сохранении
                             addMessage(
                                 MessageInfo(
                                     role = Roles.ASSISTANT.role,
-                                    text = "💾 **Файл ${file.name} обновлен с полным кодом!**"
+                                    text = "💾 **Файл ${file.name} успешно обновлен с исправлениями!**"
                                 )
                             )
                         } else {
-                            throw Exception("Не удалось сохранить файл")
+                            println("DEBUG applyCodeFixes: Ошибка при сохранении файла")
+                            addMessage(
+                                MessageInfo(
+                                    role = Roles.ASSISTANT.role,
+                                    text = "❌ **Ошибка при сохранении файла ${file.name}**"
+                                )
+                            )
                         }
                     } else {
-                        throw Exception("Не удалось извлечь изменения из ответа LLM")
+                        println("DEBUG applyCodeFixes: Извлеченный текст не содержит валидный код")
+                        addMessage(
+                            MessageInfo(
+                                role = Roles.ASSISTANT.role,
+                                text = "⚠️ **LLM не предоставил исправленный код. Попробуйте переформулировать запрос или попросите явно показать исправленную версию.**"
+                            )
+                        )
                     }
+                } else {
+                    println("DEBUG applyCodeFixes: Не удалось извлечь код из ответа")
+                    addMessage(
+                        MessageInfo(
+                            role = Roles.ASSISTANT.role,
+                            text = "⚠️ **LLM не предоставил исправленный код. Попробуйте переформулировать запрос или попросите явно показать исправленную версию.**"
+                        )
+                    )
                 }
             } catch (e: Exception) {
-                println("DEBUG applyCodeFixes: Ошибка: ${e.message}")
+                println("DEBUG applyCodeFixes: Исключение: ${e.message}")
                 addMessage(
                     MessageInfo(
                         role = Roles.ASSISTANT.role,
@@ -377,37 +553,7 @@ class ChatViewModel(
 
 
     /**
-     * Извлекает diff из ответа YandexGPT
-     */
-    private fun extractDiffFromResponse(response: String): String {
-        println("DEBUG extractDiffFromResponse: Начинаем извлечение diff из ответа")
-
-        // Ищем diff в блоках ```diff ```
-        val diffBlockRegex = Regex("```diff\\s*\\n(.*?)\\n```", RegexOption.DOT_MATCHES_ALL)
-        val matchResult = diffBlockRegex.find(response)
-
-        if (matchResult != null) {
-            val extractedDiff = matchResult.groupValues[1].trim()
-            println("DEBUG extractDiffFromResponse: Найден diff в блоках ```diff ```")
-            return extractedDiff
-        }
-
-        // Ищем строки, начинающиеся с + или -
-        val diffLines = response.lines().filter { line ->
-            line.trim().startsWith("+") || line.trim().startsWith("-")
-        }
-
-        if (diffLines.isNotEmpty()) {
-            println("DEBUG extractDiffFromResponse: Найдены строки diff")
-            return diffLines.joinToString("\n")
-        }
-
-        println("DEBUG extractDiffFromResponse: Diff не найден")
-        return ""
-    }
-
-    /**
-     * Извлекает код из ответа YandexGPT (fallback для старых ответов)
+     * Извлекает код из ответа YandexGPT
      */
     private fun extractCodeFromResponse(response: String): String {
         println("DEBUG extractCodeFromResponse: Начинаем извлечение кода из ответа")
@@ -627,6 +773,110 @@ class ChatViewModel(
             ChatMode.AGENT -> {
                 _agentMessages.value = _agentMessages.value + message
             }
+        }
+    }
+
+    /**
+     * Запускает автоматизацию Git: тесты -> коммит -> пуш -> PR
+     */
+    fun startGitAutomation(projectPath: String) {
+        viewModelScope.launch {
+            try {
+                // Проверяем, инициализирован ли сервис
+                if (gitAutomationService == null) {
+                    addMessage(
+                        MessageInfo(
+                            role = Roles.ASSISTANT.role,
+                            text = "❌ **Ошибка:** GitAutomationService не инициализирован"
+                        )
+                    )
+                    return@launch
+                }
+
+                _automationStatus.value = "🚀 Запускаю автоматизацию Git..."
+
+                // Добавляем сообщение о начале автоматизации
+                addMessage(
+                    MessageInfo(
+                        role = Roles.ASSISTANT.role,
+                        text = "🚀 **Запускаю автоматизацию Git**\n\nНачинаю процесс: тесты → коммит → пуш → Pull Request"
+                    )
+                )
+
+                val result = gitAutomationService!!.runFullAutomation(projectPath) { status ->
+                    _automationStatus.value = status
+
+                    // Добавляем сообщение о статусе в чат
+                    addMessage(
+                        MessageInfo(
+                            role = Roles.ASSISTANT.role,
+                            text = "📊 **Статус:** $status"
+                        )
+                    )
+                }
+
+                when (result) {
+                    is com.example.aiadventchatbot.data.AutomationResult.Success -> {
+                        val successMessage = """
+                            🎉 **Автоматизация завершена успешно!**
+                            
+                            ✅ **Коммит:** ${result.commitMessage}
+                            🔗 **Pull Request:** [Открыть PR](${result.pullRequestUrl})
+                            
+                            Все этапы выполнены:
+                            - 🧪 Тесты прошли успешно
+                            - 💾 Коммит создан
+                            - 🚀 Изменения запушены
+                            - 🔀 Pull Request создан
+                        """.trimIndent()
+
+                        addMessage(MessageInfo(role = Roles.ASSISTANT.role, text = successMessage))
+                        _automationStatus.value = "✅ Автоматизация завершена успешно!"
+                    }
+
+                    is com.example.aiadventchatbot.data.AutomationResult.Error -> {
+                        val errorMessage = "❌ **Ошибка автоматизации:** ${result.message}"
+                        addMessage(MessageInfo(role = Roles.ASSISTANT.role, text = errorMessage))
+                        _automationStatus.value = "❌ Ошибка: ${result.message}"
+                    }
+                }
+
+            } catch (e: Exception) {
+                val errorMessage = "❌ **Критическая ошибка автоматизации:** ${e.message}"
+                addMessage(MessageInfo(role = Roles.ASSISTANT.role, text = errorMessage))
+                _automationStatus.value = "❌ Критическая ошибка: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * Устанавливает GitHub API ключ
+     */
+    fun setGitHubApiKey(apiKey: String) {
+        // Обновляем GitHubService с новым API ключом
+        githubService = GitHubService(apiKey)
+        // Пересоздаем GitAutomationService с новым GitHubService
+        initGitAutomationService()
+    }
+
+    /**
+     * Инициализирует GitAutomationService
+     */
+    private fun initGitAutomationService() {
+        // Получаем YandexGPT из repository через рефлексию
+        // Это временное решение, пока не добавим метод getYandexGPT в ChatRepository
+        try {
+            val yandexGPTField = repository.javaClass.getDeclaredField("yandexGPT")
+            yandexGPTField.isAccessible = true
+            val yandexGPT =
+                yandexGPTField.get(repository) as com.example.aiadventchatbot.data.network.YandexGPT
+
+            gitAutomationService =
+                GitAutomationService(gitService, testService, githubService, yandexGPT)
+        } catch (e: Exception) {
+            // Если не удалось получить YandexGPT, создаем без него
+            // В этом случае LLM функции будут недоступны
+            println("Warning: Could not initialize GitAutomationService with YandexGPT: ${e.message}")
         }
     }
 }

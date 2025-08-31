@@ -115,7 +115,10 @@ fun MainScreen(
                 currentPath = currentPath,
                 onOpenProject = { showOpenProjectDialog = true },
                 onNavigateUp = { projectFilesViewModel.navigateToParent() },
-                onToggleChat = { isChatOpen = !isChatOpen }
+                onToggleChat = { isChatOpen = !isChatOpen },
+                onGitAutomation = {
+                    chatViewModel.startGitAutomation(currentPath)
+                }
             )
 
             // Отображение ошибок
@@ -207,7 +210,8 @@ fun MainHeader(
     currentPath: String,
     onOpenProject: () -> Unit,
     onNavigateUp: () -> Unit,
-    onToggleChat: () -> Unit
+    onToggleChat: () -> Unit,
+    onGitAutomation: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(8.dp),
@@ -246,6 +250,25 @@ fun MainHeader(
             }
 
             Spacer(modifier = Modifier.weight(1f))
+
+            // Кнопка автоматизации Git
+            IconButton(
+                onClick = onGitAutomation,
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                Icon(
+                    Icons.Default.Code,
+                    contentDescription = "Автоматизация Git",
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+            }
+
+            Text(
+                text = "Git Auto",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.padding(end = 16.dp)
+            )
 
             // Кнопка чата
             IconButton(onClick = onToggleChat) {
