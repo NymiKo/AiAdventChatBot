@@ -1,6 +1,7 @@
 package com.example.aiadventchatbot.data
 
 import com.example.aiadventchatbot.data.network.YandexGPT
+import com.example.aiadventchatbot.models.FileChange
 import com.example.aiadventchatbot.models.MessageInfo
 import com.example.aiadventchatbot.models.Roles
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +16,9 @@ class GitAutomationService(
 ) {
     private val gradleDiagnosticsService = GradleDiagnosticsService()
     private val githubCLIService = GitHubCLIService()
+
+    // Сохраняем информацию об изменениях для использования в промптах
+    private var fileChanges: List<FileChange> = emptyList()
 
     private val _automationStatus = MutableStateFlow<AutomationStatus>(AutomationStatus.Idle)
     val automationStatus: StateFlow<AutomationStatus> = _automationStatus.asStateFlow()
@@ -74,12 +78,24 @@ class GitAutomationService(
             val currentUser = githubCLIService.getCurrentUser()
             onStatusUpdate("👤 Пользователь GitHub: ${currentUser ?: "Не определен"}")
 
-            // 2. Получаем список измененных файлов
+            // 2. Получаем детальную информацию об изменениях в файлах
             onStatusUpdate("📝 Анализирую изменения в файлах...")
-            val changedFiles = gitService.getChangedFiles(projectPath)
-            if (changedFiles.isEmpty()) {
+            val fileChanges = gitService.getFileChanges(projectPath)
+            if (fileChanges.isEmpty()) {
                 return AutomationResult.Error("Нет изменений для коммита")
             }
+
+            // Показываем краткую информацию об изменениях
+            val changeSummary = fileChanges.joinToString("\n") { change ->
+                "${change.getChangeSummary()} ${change.filePath} (${change.getFormattedSize()})"
+            }
+            onStatusUpdate("📊 Изменения:\n$changeSummary")
+
+            // Получаем список путей файлов для обратной совместимости
+            val changedFiles = fileChanges.map { it.filePath }
+
+            // Сохраняем fileChanges для использования в других методах
+            this.fileChanges = fileChanges
 
             // 3. Проверяем поддержку тестирования и запускаем тесты
             onStatusUpdate("🧪 Проверяю поддержку тестирования...")
@@ -203,22 +219,39 @@ class GitAutomationService(
         projectPath: String
     ): String {
         val prompt = """
-            Создай краткое и информативное сообщение коммита на основе измененных файлов.
+            Создай краткое и информативное сообщение коммита на основе детального анализа изменений.
             
-            Измененные файлы:
-            ${changedFiles.joinToString("\n")}
+            Детальная информация об изменениях:
+            ${
+            fileChanges.joinToString("\n\n") { change ->
+                """
+                📁 Файл: ${change.filePath}
+                📊 Статус: ${change.getChangeSummary()}
+                📏 Размер: ${change.getFormattedSize()}
+                🔢 Статистика: ${
+                    change.getChangeStats().getChangeType()
+                } (${change.getChangeStats().totalChanges} изменений)
+                ${if (change.isCodeFile()) "💻 Тип: Код" else "📄 Тип: Документ"}
+                
+                🔍 Diff изменений:
+                ${change.getShortDiff()}
+                """.trimIndent()
+            }
+        }
             
             Правила для сообщения коммита:
             - Используй present tense (например, "Add feature" вместо "Added feature")
             - Будь кратким, но информативным
             - Начни с глагола действия
             - Максимум 50 символов
+            - Учитывай тип изменений (код, документация, конфигурация)
             
             Примеры хороших сообщений:
-            - "Add user authentication"
+            - "Add user authentication system"
             - "Fix login validation bug"
-            - "Update README documentation"
+            - "Update API documentation"
             - "Refactor data models"
+            - "Configure CI/CD pipeline"
             
             Верни только сообщение коммита без дополнительного текста.
         """.trimIndent()
@@ -244,15 +277,30 @@ class GitAutomationService(
      */
     private suspend fun generatePRTitle(changedFiles: List<String>): String {
         val prompt = """
-            Создай краткий и информативный заголовок для Pull Request на основе измененных файлов.
+            Создай краткий и информативный заголовок для Pull Request на основе детального анализа изменений.
             
-            Измененные файлы:
-            ${changedFiles.joinToString("\n")}
+            Детальная информация об изменениях:
+            ${
+            fileChanges.joinToString("\n\n") { change ->
+                """
+                📁 Файл: ${change.filePath}
+                📊 Статус: ${change.getChangeSummary()}
+                🔢 Статистика: ${
+                    change.getChangeStats().getChangeType()
+                } (${change.getChangeStats().totalChanges} изменений)
+                ${if (change.isCodeFile()) "💻 Тип: Код" else "📄 Тип: Документ"}
+                
+                🔍 Основные изменения:
+                ${change.getShortDiff().take(200)}...
+                """.trimIndent()
+            }
+        }
             
             Правила для заголовка:
             - Будь кратким и понятным
             - Опиши основное изменение
             - Максимум 100 символов
+            - Учитывай тип изменений и их масштаб
             
             Верни только заголовок без дополнительного текста.
         """.trimIndent()
@@ -282,19 +330,37 @@ class GitAutomationService(
         projectPath: String
     ): String {
         val prompt = """
-            Создай подробное описание для Pull Request на основе изменений.
+            Создай подробное описание для Pull Request на основе детального анализа изменений.
             
             Сообщение коммита: $commitMessage
-            Измененные файлы:
-            ${changedFiles.joinToString("\n")}
+            
+            Детальная информация об изменениях:
+            ${
+            fileChanges.joinToString("\n\n") { change ->
+                """
+                📁 Файл: ${change.filePath}
+                📊 Статус: ${change.getChangeSummary()}
+                📏 Размер: ${change.getFormattedSize()}
+                🔢 Статистика: ${
+                    change.getChangeStats().getChangeType()
+                } (${change.getChangeStats().totalChanges} изменений)
+                ${if (change.isCodeFile()) "💻 Тип: Код" else "📄 Тип: Документ"}
+                
+                🔍 Детальные изменения:
+                ${change.getShortDiff()}
+                """.trimIndent()
+            }
+        }
             
             Структура описания:
-            1. Краткое описание изменений
-            2. Что было изменено
-            3. Почему это было изменено
-            4. Как тестировать изменения
+            1. **Краткое описание изменений** - общий обзор
+            2. **Что было изменено** - детальный список изменений по файлам
+            3. **Почему это было изменено** - обоснование изменений
+            4. **Как тестировать изменения** - инструкции по тестированию
+            5. **Дополнительная информация** - зависимости, breaking changes, etc.
             
-            Будь профессиональным и информативным.
+            Будь профессиональным и информативным. Используй markdown для форматирования.
+            Учитывай тип файлов (код, документация, конфигурация) при описании.
         """.trimIndent()
 
         val messages = listOf(

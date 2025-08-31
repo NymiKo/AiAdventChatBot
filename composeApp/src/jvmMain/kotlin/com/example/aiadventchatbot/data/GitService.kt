@@ -1,5 +1,6 @@
 package com.example.aiadventchatbot.data
 
+import com.example.aiadventchatbot.models.FileChange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -55,6 +56,139 @@ class GitService {
         } catch (e: Exception) {
             emptyList()
         }
+    }
+
+    /**
+     * Получает детальную информацию об изменениях в файлах
+     */
+    suspend fun getFileChanges(projectPath: String): List<FileChange> =
+        withContext(Dispatchers.IO) {
+            try {
+                val changedFiles = getChangedFiles(projectPath)
+                val changes = mutableListOf<FileChange>()
+
+                for (filePath in changedFiles) {
+                    val file = File(projectPath, filePath)
+                    if (file.exists()) {
+                        val diff = getFileDiff(projectPath, filePath)
+                        val currentContent = getFileContent(projectPath, filePath)
+                        val previousContent = getPreviousFileContent(projectPath, filePath)
+
+                        changes.add(
+                            FileChange(
+                                filePath = filePath,
+                                status = getFileStatus(projectPath, filePath),
+                                diff = diff,
+                                currentContent = currentContent,
+                                previousContent = previousContent,
+                                fileSize = file.length(),
+                                isBinary = isBinaryFile(filePath)
+                            )
+                        )
+                    }
+                }
+
+                changes
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+
+    /**
+     * Получает diff для конкретного файла
+     */
+    private suspend fun getFileDiff(projectPath: String, filePath: String): String =
+        withContext(Dispatchers.IO) {
+            try {
+                val process = ProcessBuilder("git", "diff", filePath)
+                    .directory(File(projectPath))
+                    .start()
+
+                val output = process.inputStream.bufferedReader().readText()
+                process.waitFor()
+
+                output.ifBlank { "Файл новый или полностью изменен" }
+            } catch (e: Exception) {
+                "Не удалось получить diff: ${e.message}"
+            }
+        }
+
+    /**
+     * Получает текущее содержимое файла
+     */
+    private suspend fun getFileContent(projectPath: String, filePath: String): String =
+        withContext(Dispatchers.IO) {
+            try {
+                val file = File(projectPath, filePath)
+                if (file.exists()) {
+                    file.readText()
+                } else {
+                    "Файл не существует"
+                }
+            } catch (e: Exception) {
+                "Не удалось прочитать файл: ${e.message}"
+            }
+        }
+
+    /**
+     * Получает предыдущее содержимое файла (из последнего коммита)
+     */
+    private suspend fun getPreviousFileContent(projectPath: String, filePath: String): String =
+        withContext(Dispatchers.IO) {
+            try {
+                val process = ProcessBuilder("git", "show", "HEAD:$filePath")
+                    .directory(File(projectPath))
+                    .start()
+
+                val output = process.inputStream.bufferedReader().readText()
+                val exitCode = process.waitFor()
+
+                if (exitCode == 0) output else "Файл не был в предыдущем коммите"
+            } catch (e: Exception) {
+                "Не удалось получить предыдущую версию: ${e.message}"
+            }
+        }
+
+    /**
+     * Получает статус файла (modified, added, deleted)
+     */
+    private suspend fun getFileStatus(projectPath: String, filePath: String): String =
+        withContext(Dispatchers.IO) {
+            try {
+                val process = ProcessBuilder("git", "status", "--porcelain", filePath)
+                    .directory(File(projectPath))
+                    .start()
+
+                val output = process.inputStream.bufferedReader().readText()
+                process.waitFor()
+
+                when {
+                    output.startsWith("M ") -> "modified"
+                    output.startsWith("A ") -> "added"
+                    output.startsWith("D ") -> "deleted"
+                    output.startsWith("R ") -> "renamed"
+                    output.startsWith("C ") -> "copied"
+                    else -> "unknown"
+                }
+            } catch (e: Exception) {
+                "unknown"
+            }
+        }
+
+    /**
+     * Проверяет, является ли файл бинарным
+     */
+    private fun isBinaryFile(filePath: String): Boolean {
+        val binaryExtensions = setOf(
+            "png", "jpg", "jpeg", "gif", "bmp", "ico", "svg",
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+            "zip", "rar", "7z", "tar", "gz", "bz2",
+            "exe", "dll", "so", "dylib", "jar", "war",
+            "mp3", "mp4", "avi", "mov", "wmv", "flv"
+        )
+
+        val extension = filePath.substringAfterLast('.', "").lowercase()
+        return binaryExtensions.contains(extension)
     }
 
     /**
