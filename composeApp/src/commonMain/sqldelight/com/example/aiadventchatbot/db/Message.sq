@@ -1,0 +1,22 @@
+CREATE TABLE Message (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    is_visible INTEGER NOT NULL DEFAULT 1,
+    token_usage_input TEXT,
+    token_usage_completion TEXT,
+    token_usage_total TEXT,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (chat_id) REFERENCES Chat(id) ON DELETE CASCADE
+);
+
+getMessagesByChatId:
+SELECT * FROM Message WHERE chat_id = ? ORDER BY created_at ASC;
+
+insertMessage:
+INSERT INTO Message (chat_id, role, text, is_visible, token_usage_input, token_usage_completion, token_usage_total, created_at) 
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+deleteMessagesByChatId:
+DELETE FROM Message WHERE chat_id = ?;

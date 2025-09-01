@@ -6,6 +6,7 @@ plugins {
     alias(libs.plugins.composeCompiler)
     alias(libs.plugins.composeHotReload)
     alias(libs.plugins.kotlinSerialization)
+    alias(libs.plugins.sqldelight)
 }
 
 kotlin {
@@ -27,6 +28,8 @@ kotlin {
             implementation(libs.compose.icons)
             implementation(libs.mcp.kotlin.sdk)
             implementation(libs.commonmark)
+            implementation(libs.sqldelight.runtime)
+            implementation(libs.sqldelight.coroutines)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -36,10 +39,21 @@ kotlin {
             implementation(libs.kotlinx.coroutinesSwing)
             implementation(libs.ktor.client.cio)
             implementation(libs.ktor.client.logging)
+            implementation("org.xerial:sqlite-jdbc:3.44.1.0")
+            implementation(libs.sqldelight.runtime)
+            implementation(libs.sqldelight.coroutines)
+            implementation(libs.sqldelight.jdbc)
         }
     }
 }
 
+sqldelight {
+    databases {
+        create("ChatDatabase") {
+            packageName.set("com.example.aiadventchatbot.db")
+        }
+    }
+}
 
 compose.desktop {
     application {

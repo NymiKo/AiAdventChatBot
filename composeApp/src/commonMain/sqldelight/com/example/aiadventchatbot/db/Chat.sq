@@ -1,0 +1,22 @@
+CREATE TABLE Chat (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+getAllChats:
+SELECT * FROM Chat ORDER BY updated_at DESC;
+
+getChatById:
+SELECT * FROM Chat WHERE id = ?;
+
+insertChat:
+INSERT INTO Chat (name, mode, created_at, updated_at) VALUES (?, ?, ?, ?);
+
+updateChat:
+UPDATE Chat SET name = ?, updated_at = ? WHERE id = ?;
+
+deleteChat:
+DELETE FROM Chat WHERE id = ?;

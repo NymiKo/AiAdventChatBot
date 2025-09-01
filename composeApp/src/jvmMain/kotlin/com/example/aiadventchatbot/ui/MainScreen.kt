@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,8 +41,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -118,7 +117,8 @@ fun MainScreen(
                 onToggleChat = { isChatOpen = !isChatOpen },
                 onGitAutomation = {
                     chatViewModel.startGitAutomation(currentPath)
-                }
+                },
+                onToggleChatsPanel = { chatViewModel.toggleChatsPanel() }
             )
 
             // Отображение ошибок
@@ -179,6 +179,14 @@ fun MainScreen(
                 .zIndex(if (isChatOpen) 1f else 0f)
         )
 
+        // Панель чатов (слева)
+        ChatsPanel(
+            chatViewModel = chatViewModel,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .zIndex(2f)
+        )
+
         // Индикатор загрузки
         if (isLoading) {
             Box(
@@ -211,7 +219,8 @@ fun MainHeader(
     onOpenProject: () -> Unit,
     onNavigateUp: () -> Unit,
     onToggleChat: () -> Unit,
-    onGitAutomation: () -> Unit
+    onGitAutomation: () -> Unit,
+    onToggleChatsPanel: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().padding(8.dp),
@@ -270,6 +279,25 @@ fun MainHeader(
                 modifier = Modifier.padding(end = 16.dp)
             )
 
+            // Кнопка панели чатов
+            IconButton(
+                onClick = onToggleChatsPanel,
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Chat,
+                    contentDescription = "Панель чатов",
+                    tint = MaterialTheme.colorScheme.tertiary
+                )
+            }
+
+            Text(
+                text = "Чаты",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.padding(end = 16.dp)
+            )
+
             // Кнопка чата
             IconButton(onClick = onToggleChat) {
                 Icon(
@@ -280,7 +308,7 @@ fun MainHeader(
             }
 
             Text(
-                text = "Чат с ИИ",
+                text = "AI Агент",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 4.dp)
@@ -344,32 +372,25 @@ fun ChatPanel(
 
 @Composable
 fun ChatTabs(viewModel: ChatViewModel) {
-    var selectedTab by remember { mutableStateOf(0) }
 
+
+    // Заголовок чата
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        TabRow(
-            selectedTabIndex = selectedTab,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = { Text("💬 Чат") }
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("🤖 Агент") }
-            )
-        }
-    }
-
-    // Переключаем режим работы в зависимости от вкладки
-    LaunchedEffect(selectedTab) {
-        val newMode = if (selectedTab == 0) ChatMode.CHAT else ChatMode.AGENT
-        viewModel.setChatMode(newMode)
+        Icon(
+            imageVector = Icons.Default.SmartToy,
+            contentDescription = "AI Агент",
+            tint = MaterialTheme.colorScheme.primary
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "🤖 Универсальный AI Агент",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
     }
 }
 
@@ -378,14 +399,9 @@ fun ChatContent(
     viewModel: ChatViewModel,
     modifier: Modifier = Modifier
 ) {
-    val chatMessages by viewModel.chatMessages.collectAsState()
-    val agentMessages by viewModel.agentMessages.collectAsState()
-    val currentMode by viewModel.currentMode.collectAsState()
+    val messages by viewModel.messages.collectAsState()
     val userInput by viewModel.userInput.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
-
-    // Определяем соответствующие сообщения в зависимости от режима
-    val currentMessages = if (currentMode == ChatMode.CHAT) chatMessages else agentMessages
 
 
 
@@ -394,7 +410,7 @@ fun ChatContent(
     ) {
         // Список сообщений
         MessagesList(
-            messages = currentMessages,
+            messages = messages,
             modifier = Modifier.weight(1f)
         )
 

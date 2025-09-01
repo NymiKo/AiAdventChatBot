@@ -2,6 +2,8 @@ package com.example.aiadventchatbot.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.aiadventchatbot.data.ChatDatabaseRepository
+import com.example.aiadventchatbot.data.DatabaseFactory
 import com.example.aiadventchatbot.data.FileSystemService
 import com.example.aiadventchatbot.data.GitAutomationService
 import com.example.aiadventchatbot.data.GitHubService
@@ -9,6 +11,8 @@ import com.example.aiadventchatbot.data.GitService
 import com.example.aiadventchatbot.data.TestService
 import com.example.aiadventchatbot.domain.ChatPrompts
 import com.example.aiadventchatbot.domain.ChatRepository
+import com.example.aiadventchatbot.models.Chat
+import com.example.aiadventchatbot.models.ChatMode
 import com.example.aiadventchatbot.models.MessageInfo
 import com.example.aiadventchatbot.models.ProjectFile
 import com.example.aiadventchatbot.models.Roles
@@ -23,6 +27,25 @@ class ChatViewModel(
     private val repository: ChatRepository,
 ) : ViewModel() {
 
+    // База данных
+    private val database = DatabaseFactory.createDatabase()
+    private val chatDatabaseRepository = ChatDatabaseRepository(database)
+
+    // Список чатов
+    private val _chats = MutableStateFlow<List<Chat>>(emptyList())
+    val chats: StateFlow<List<Chat>> = _chats.asStateFlow()
+
+    // Текущий активный чат
+    private val _currentChat = MutableStateFlow<Chat?>(null)
+    val currentChat: StateFlow<Chat?> = _currentChat.asStateFlow()
+
+    // Показывать ли панель чатов
+    private val _showChatsPanel = MutableStateFlow(false)
+    val showChatsPanel: StateFlow<Boolean> = _showChatsPanel.asStateFlow()
+
+    // Флаг для предотвращения создания множественных чатов
+    private var isInitializing = true
+
     // Callback для обновления содержимого файла в ProjectFilesViewModel
     private var onFileContentUpdate: ((String) -> Unit)? = null
 
@@ -30,16 +53,9 @@ class ChatViewModel(
         onFileContentUpdate = callback
     }
 
-    // State - отдельные списки сообщений для каждого режима
-    private val _chatMessages = MutableStateFlow<List<MessageInfo>>(emptyList())
-    val chatMessages: StateFlow<List<MessageInfo>> = _chatMessages.asStateFlow()
-
-    private val _agentMessages = MutableStateFlow<List<MessageInfo>>(emptyList())
-    val agentMessages: StateFlow<List<MessageInfo>> = _agentMessages.asStateFlow()
-
-    // Текущие сообщения в зависимости от режима
-    val messages: StateFlow<List<MessageInfo>>
-        get() = if (currentChatMode == ChatMode.CHAT) _chatMessages else _agentMessages
+    // State - единый список сообщений
+    private val _messages = MutableStateFlow<List<MessageInfo>>(emptyList())
+    val messages: StateFlow<List<MessageInfo>> = _messages.asStateFlow()
 
     private val _userInput = MutableStateFlow("")
     val userInput: StateFlow<String> = _userInput.asStateFlow()
@@ -60,9 +76,9 @@ class ChatViewModel(
     private var currentFile: ProjectFile? = null
     private var currentFileContent: String = ""
 
-    // Режим работы чата
-    private var currentChatMode: ChatMode = ChatMode.CHAT
-    private val _currentMode = MutableStateFlow(ChatMode.CHAT)
+    // Режим работы чата (теперь всегда AGENT)
+    private var currentChatMode: ChatMode = ChatMode.AGENT
+    private val _currentMode = MutableStateFlow(ChatMode.AGENT)
     val currentMode: StateFlow<ChatMode> = _currentMode.asStateFlow()
 
     // Состояние автоматизации
@@ -70,13 +86,32 @@ class ChatViewModel(
     val automationStatus: StateFlow<String> = _automationStatus.asStateFlow()
 
     init {
-        initChat()
         initGitAutomationService()
+        loadChats()
     }
 
-    fun initChat() {
-        _chatMessages.value = listOf(ChatPrompts.systemPrompt)
-        _agentMessages.value = listOf(ChatPrompts.agentPrompt)
+    private fun loadChats() {
+        viewModelScope.launch {
+            chatDatabaseRepository.getAllChats().collect { chatsList ->
+                println("DEBUG: Загружено чатов: ${chatsList.size}")
+                _chats.value = chatsList
+
+                // Инициализируем чат только один раз
+                if (isInitializing) {
+                    println("DEBUG: Инициализация чата. Чатов: ${chatsList.size}, текущий чат: ${_currentChat.value}")
+                    if (chatsList.isEmpty() && _currentChat.value == null) {
+                        // Если чатов нет, создаем первый чат
+                        println("DEBUG: Создаем первый чат")
+                        createNewChat("Новый AI Агент", ChatMode.AGENT)
+                    } else if (chatsList.isNotEmpty() && _currentChat.value == null) {
+                        // Если есть чаты, выбираем первый
+                        println("DEBUG: Выбираем первый чат: ${chatsList.first().name}")
+                        switchToChat(chatsList.first())
+                    }
+                    isInitializing = false
+                }
+            }
+        }
     }
 
     fun onUserInputChanged(newValue: String) {
@@ -113,11 +148,8 @@ class ChatViewModel(
                 )
                 println("DEBUG sendMessage: ===== КОНЕЦ processMessageIntelligently =====")
 
-                // Выбираем правильный список сообщений в зависимости от режима
-                val currentMessages = when (currentChatMode) {
-                    ChatMode.CHAT -> _chatMessages.value
-                    ChatMode.AGENT -> _agentMessages.value
-                }
+                // Используем единый список сообщений
+                val currentMessages = _messages.value
 
                 println(
                     "DEBUG sendMessage: Отправляем сообщение в YandexGPT: ${
@@ -196,15 +228,108 @@ class ChatViewModel(
     }
 
     /**
-     * Устанавливает режим работы чата
+     * Устанавливает режим работы чата (теперь всегда AGENT)
      */
     fun setChatMode(mode: ChatMode) {
-        currentChatMode = mode
-        _currentMode.value = mode
+        currentChatMode = ChatMode.AGENT
+        _currentMode.value = ChatMode.AGENT
+
+        // Обновляем режим текущего чата в базе данных
+        viewModelScope.launch {
+            _currentChat.value?.let { chat ->
+                val updatedChat = chat.copy(mode = ChatMode.AGENT)
+                chatDatabaseRepository.updateChat(updatedChat)
+                _currentChat.value = updatedChat
+            }
+        }
     }
 
     fun getCurrentChatMode(): ChatMode {
         return currentChatMode
+    }
+
+    // Методы для работы с чатами
+
+    fun createNewChat(name: String, mode: ChatMode) {
+        viewModelScope.launch {
+            // Генерируем уникальное имя для нового чата
+            val uniqueName = generateUniqueChatName(name)
+            println("DEBUG: Создаем новый чат: $uniqueName")
+
+            // Очищаем текущие сообщения
+            _messages.value = emptyList()
+
+            val newChat = Chat(
+                name = uniqueName,
+                mode = mode,
+                createdAt = System.currentTimeMillis(),
+                updatedAt = System.currentTimeMillis()
+            )
+            val chatId = chatDatabaseRepository.insertChat(newChat)
+            val createdChat = newChat.copy(id = chatId)
+            println("DEBUG: Чат создан с ID: $chatId")
+
+            // Добавляем только системное сообщение (без истории)
+            val systemMessage = ChatPrompts.agentPrompt
+            chatDatabaseRepository.insertMessage(chatId, systemMessage)
+            println("DEBUG: Системное сообщение добавлено")
+
+            // Переключаемся на новый чат
+            switchToChat(createdChat)
+        }
+    }
+
+    private fun generateUniqueChatName(baseName: String): String {
+        val existingNames = _chats.value.map { it.name }
+        var counter = 1
+        var uniqueName = baseName
+
+        while (existingNames.contains(uniqueName)) {
+            uniqueName = "$baseName $counter"
+            counter++
+        }
+
+        return uniqueName
+    }
+
+    fun switchToChat(chat: Chat) {
+        viewModelScope.launch {
+            println("DEBUG: Переключаемся на чат: ${chat.name}")
+            _currentChat.value = chat
+            currentChatMode = ChatMode.AGENT
+            _currentMode.value = currentChatMode
+
+            // Загружаем сообщения из базы данных
+            val messages = chatDatabaseRepository.getMessagesByChatId(chat.id!!)
+            _messages.value = messages
+            println("DEBUG: Загружено сообщений: ${messages.size}")
+        }
+    }
+
+    fun deleteChat(chat: Chat) {
+        viewModelScope.launch {
+            println("DEBUG: Удаляем чат: ${chat.name}")
+            chat.id?.let { chatId ->
+                chatDatabaseRepository.deleteChat(chatId)
+
+                // Если удаляем текущий чат, создаем новый пустой чат
+                if (_currentChat.value?.id == chatId) {
+                    println("DEBUG: Удаляем текущий чат, создаем новый")
+                    createNewChat("Новый AI Агент", ChatMode.AGENT)
+                }
+            }
+        }
+    }
+
+    fun toggleChatsPanel() {
+        _showChatsPanel.value = !_showChatsPanel.value
+    }
+
+    fun updateChatName(chat: Chat, newName: String) {
+        viewModelScope.launch {
+            val updatedChat = chat.copy(name = newName)
+            chatDatabaseRepository.updateChat(updatedChat)
+        }
     }
 
     /**
@@ -764,14 +889,18 @@ class ChatViewModel(
     }
 
     private fun addMessage(message: MessageInfo) {
-        // Добавляем сообщение в соответствующий список в зависимости от режима
-        when (currentChatMode) {
-            ChatMode.CHAT -> {
-                _chatMessages.value = _chatMessages.value + message
-            }
+        // Добавляем сообщение в единый список
+        _messages.value = _messages.value + message
 
-            ChatMode.AGENT -> {
-                _agentMessages.value = _agentMessages.value + message
+        // Сохраняем сообщение в базе данных
+        viewModelScope.launch {
+            _currentChat.value?.id?.let { chatId ->
+                chatDatabaseRepository.insertMessage(chatId, message)
+
+                // Обновляем время последнего обновления чата
+                _currentChat.value?.let { chat ->
+                    chatDatabaseRepository.updateChat(chat)
+                }
             }
         }
     }
